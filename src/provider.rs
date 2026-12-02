@@ -1,0 +1,211 @@
+//! The service provider that installs tenancy into an application.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use laravel::config::{Config, Env};
+use laravel::container::{Container, Registrar};
+use laravel_db::db::migrations::Migrations;
+use laravel::foundation::ServiceProvider;
+
+use crate::bootstrap::Bootstrapper;
+use crate::cache::{STORE, TenantCacheSettings, TenantStore};
+use crate::config::TenancyConfig;
+use crate::identification::{IdentifyTenant, ScopeSessions};
+use crate::tenancy::{SeederFn, Tenancy};
+
+/// The environment variable `tenants:run` sets in the child process it starts, naming the tenant
+/// the whole process runs as.
+pub const RUN_TENANT_ENV: &str = "TENANCY_RUN_TENANT";
+
+/// Installs tenancy: the central migrations, the [`Tenancy`] service, identification
+/// middleware, the cache wrapper, session scoping and the `tenants:*` commands.
+///
+/// ```no_run
+/// use laravel::Application;
+///
+/// Application::configure().with_providers(|providers| {
+///     providers.add(
+///         tenancy::TenancyServiceProvider::new()
+///             .tenant_migrations(laravel::db::migrations!("database/migrations/tenant")),
+///     );
+/// });
+/// ```
+#[derive(Clone, Default)]
+pub struct TenancyServiceProvider {
+    migrations: Migrations,
+    seeder: Option<SeederFn>,
+    bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+}
+
+impl std::fmt::Debug for TenancyServiceProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenancyServiceProvider")
+            .field("seeder", &self.seeder.is_some())
+            .field("bootstrappers", &self.bootstrappers.iter().map(|b| b.name()).collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TenancyServiceProvider {
+    /// A provider with no tenant migrations yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The migrations every tenant database gets, usually
+    /// `laravel::db::migrations!("database/migrations/tenant")`. The central `migrate` command
+    /// never runs them.
+    #[must_use]
+    pub fn tenant_migrations(mut self, migrations: Migrations) -> Self {
+        self.migrations.add(migrations);
+        self
+    }
+
+    /// The seeder that `tenants:seed` and `TENANCY_SEED_DATABASE=true` run in each tenant
+    /// database, such as a `#[seeder]` function.
+    #[must_use]
+    pub fn tenant_seeder<F, Fut>(mut self, seeder: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = laravel::Result<()>> + Send + 'static,
+    {
+        self.seeder = Some(Arc::new(move || Box::pin(seeder())));
+        self
+    }
+
+    /// Add a [`Bootstrapper`] of your own.
+    #[must_use]
+    pub fn bootstrapper(mut self, bootstrapper: impl Bootstrapper) -> Self {
+        self.bootstrappers.push(Arc::new(bootstrapper));
+        self
+    }
+}
+
+/// The central connection's name.
+fn central_name(tenancy: &TenancyConfig, config: &Config) -> String {
+    if tenancy.central_connection.trim().is_empty() {
+        config.database.default.clone()
+    } else {
+        tenancy.central_connection.trim().to_owned()
+    }
+}
+
+/// Keep the framework's own tables (queued jobs, failed jobs, batches, database sessions and
+/// cache, workflows) on the central connection: otherwise a job dispatched inside a tenant would
+/// land in the tenant's `jobs` table, where no worker looks.
+fn pin_infrastructure(config: &mut Config, central: &str) {
+    use laravel::config::cache::StoreConfig as CacheStore;
+    use laravel::config::queue::{ConnectionConfig as QueueConnection, FailedJobs};
+    use laravel::config::session::Driver as SessionDriver;
+    use laravel::config::workflow::StoreConfig as WorkflowStore;
+
+    let pin = |connection: &mut Option<String>| {
+        if connection.is_none() {
+            *connection = Some(central.to_owned());
+        }
+    };
+    for connection in config.queue.connections.values_mut() {
+        if let QueueConnection::Database(queue) = connection {
+            pin(&mut queue.connection);
+        }
+    }
+    if let FailedJobs::Database(failed) = &mut config.queue.failed {
+        pin(&mut failed.connection);
+    }
+    pin(&mut config.queue.batches.connection);
+    if config.session.driver == SessionDriver::Database {
+        pin(&mut config.session.connection);
+    }
+    for store in config.cache.stores.values_mut() {
+        if let CacheStore::Database(store) = store {
+            pin(&mut store.connection);
+            pin(&mut store.lock_connection);
+        }
+    }
+    for store in config.workflow.stores.values_mut() {
+        if let WorkflowStore::Database(store) = store {
+            pin(&mut store.connection);
+        }
+    }
+}
+
+impl ServiceProvider for TenancyServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+        let tenancy = config.section::<TenancyConfig>().clone();
+        let central = central_name(&tenancy, config);
+        pin_infrastructure(config, &central);
+        if tenancy.bootstraps("cache") && tenancy.cache_wrap_default {
+            crate::cache::wrap_default(config);
+        }
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        app.discover(env!("CARGO_CRATE_NAME"));
+        app.migrations().add(laravel::db::migrations!("database/migrations"));
+
+        let provider = self.clone();
+        app.singleton(move |app: Container| {
+            let provider = provider.clone();
+            async move {
+                let config = app.config();
+                let tenancy = config.section::<TenancyConfig>().clone();
+                let central = central_name(&tenancy, &config);
+                Ok(Tenancy::new(
+                    tenancy,
+                    central,
+                    provider.migrations.clone(),
+                    provider.seeder.clone(),
+                    provider.bootstrappers.clone(),
+                ))
+            }
+        });
+
+        app.cache().extend(STORE, |_app, definition| async move {
+            let inner = definition
+                .settings::<TenantCacheSettings>()
+                .map(|settings| settings.inner.clone())?;
+            Ok(TenantStore::new(inner))
+        });
+
+        let config = app.config().section::<TenancyConfig>().clone();
+        if let Ok(mode) = config.identification()
+            && mode.is_global()
+        {
+            app.middleware().append(IdentifyTenant::new(mode));
+        }
+        app.middleware().web(|web| {
+            web.append(ScopeSessions);
+        });
+        crate::features::register(app, &config);
+    }
+
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        let config = app.config();
+        let tenancy_config = config.section::<TenancyConfig>();
+        tenancy_config.identification().map_err(laravel::Error::msg)?;
+        let tenancy = app.resolve::<Tenancy>().await?;
+        if !laravel::db::manager().connection_names().contains(&tenancy.central_connection().to_owned()) {
+            return Err(laravel::Error::msg(format!(
+                "the central connection `{}` isn't defined: set TENANCY_CENTRAL_CONNECTION",
+                tenancy.central_connection()
+            )));
+        }
+
+        if let Ok(id) = std::env::var(RUN_TENANT_ENV)
+            && !id.is_empty()
+        {
+            let tenant = tenancy.find_or_fail(&id).await?;
+            if tenancy_config.bootstraps("database") {
+                let database = tenancy.database(&tenant)?;
+                let manager = laravel::db::manager();
+                manager.add_connection(database.connection.clone(), database.config.clone());
+                manager.set_default_connection(database.connection.clone());
+            }
+            crate::context::set_process_tenant(tenant);
+        }
+        Ok(())
+    }
+}

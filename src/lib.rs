@@ -1,0 +1,75 @@
+//! Automatic multi-tenancy for [Laravel Rust](https://crates.io/crates/laravel-rust).
+//!
+//! A **community package**, not affiliated with or endorsed by Laravel.
+//!
+//! Install the provider, put your routes in [`routes::central`] and [`routes::tenant`], and
+//! ordinary application code is tenant-scoped: models, the query builder and `db::query!` use the
+//! tenant's database, the default cache store prefixes keys per tenant, sessions are kept per
+//! tenant, log lines carry the tenant, and queued work knows its tenant.
+//!
+//! ```no_run
+//! use laravel::Application;
+//!
+//! Application::configure().with_providers(|providers| {
+//!     providers.add(
+//!         tenancy::TenancyServiceProvider::new()
+//!             .tenant_migrations(laravel::db::migrations!("database/migrations/tenant")),
+//!     );
+//! });
+//! ```
+//!
+//! See the [guide](https://yousefkadah.github.io/laravel-rust-multitenancy/) for everything else.
+
+pub mod bootstrap;
+pub mod cache;
+pub mod commands;
+pub mod config;
+pub mod context;
+pub mod database;
+pub mod error;
+pub mod events;
+pub mod features;
+pub mod identification;
+pub mod provider;
+pub mod queue;
+pub mod routes;
+pub mod single_db;
+pub mod storage;
+pub mod tenancy;
+pub mod tenant;
+pub mod testing;
+
+pub use crate::bootstrap::Bootstrapper;
+pub use crate::config::{Identification, TenancyConfig};
+pub use crate::context::{current, current_id, initialized};
+pub use crate::error::TenancyError;
+pub use crate::provider::TenancyServiceProvider;
+pub use crate::tenancy::{DownOptions, NewTenant, Tenancy};
+pub use crate::tenant::{Domain, Tenant};
+
+/// The [`Tenancy`] service of the running application.
+///
+/// # Errors
+///
+/// Fails when the [`TenancyServiceProvider`] isn't installed.
+pub async fn tenancy() -> laravel::Result<laravel::container::Inject<Tenancy>> {
+    laravel::resolve::<Tenancy>().await
+}
+
+/// Run `future` as the tenant with the given ID. Shorthand for [`Tenancy::run_by_id`].
+///
+/// # Errors
+///
+/// Fails when the tenant doesn't exist or can't be initialized.
+pub async fn run<F: std::future::Future>(tenant_id: &str, future: F) -> laravel::Result<F::Output> {
+    tenancy().await?.run_by_id(tenant_id, future).await
+}
+
+/// Run `future` in the central application. Shorthand for [`Tenancy::central`].
+///
+/// # Errors
+///
+/// Fails when the [`TenancyServiceProvider`] isn't installed.
+pub async fn central<F: std::future::Future>(future: F) -> laravel::Result<F::Output> {
+    Ok(tenancy().await?.central(future).await)
+}
