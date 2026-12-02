@@ -1,0 +1,10 @@
+/target
+**/target
+node_modules/
+docs/.vitepress/dist
+docs/.vitepress/cache
+examples/*/storage
+examples/*/database/*.sqlite
+*.sqlite
+.env
+.DS_Store

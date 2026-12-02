@@ -1,0 +1,56 @@
+[package]
+name = "laravel-rust-multitenancy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Automatic multi-tenancy for Laravel Rust: a database per tenant (or a shared one), with cache, files, queues and logs that follow the tenant. Community package, not affiliated with Laravel."
+repository = "https://github.com/yousefkadah/laravel-rust-multitenancy"
+homepage = "https://yousefkadah.github.io/laravel-rust-multitenancy/"
+documentation = "https://docs.rs/laravel-rust-multitenancy"
+readme = "README.md"
+keywords = ["laravel", "tenancy", "multi-tenancy", "saas", "tenant"]
+categories = ["web-programming", "database"]
+exclude = [
+    "/docs",
+    "/node_modules",
+    "/package.json",
+    "/package-lock.json",
+    "/.github",
+    "/examples/*/target",
+    "/examples/*/storage",
+]
+
+[lib]
+name = "tenancy"
+
+[features]
+default = []
+# Forward a database driver to `laravel-rust`. Applications normally enable the driver on
+# `laravel-rust` themselves; these exist so the crate also builds on its own (docs.rs, CI).
+sqlite = ["laravel-rust/database-sqlite"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+
+[dependencies]
+# Laravel Rust pins its internal crates to the exact same version, and the tenant migrator uses
+# `laravel-rust-database` directly, so both are pinned together. Bump them in one release.
+laravel-rust = { version = "=0.1.4", default-features = false, features = ["database"] }
+laravel_db = { package = "laravel-rust-database", version = "=0.1.4", default-features = false, features = ["database"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "fs"] }
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "v7", "std"] }
+url = "2"
+bytes = "1"
+
+[dev-dependencies]
+laravel-rust = { version = "=0.1.4", default-features = false, features = ["database", "database-sqlite"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "fs"] }
+tempfile = "3"
+
+[package.metadata.docs.rs]
+features = ["sqlite", "postgres", "mysql"]
