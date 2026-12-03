@@ -1,0 +1,14 @@
+:root {
+  --vp-c-brand-1: #ce422b;
+  --vp-c-brand-2: #b5381f;
+  --vp-c-brand-3: #9c2f1a;
+  --vp-c-brand-soft: rgba(206, 66, 43, 0.14);
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #ce422b 30%, #f0a35e);
+}
+
+.dark {
+  --vp-c-brand-1: #e8664f;
+  --vp-c-brand-2: #ce422b;
+  --vp-c-brand-3: #b5381f;
+}
