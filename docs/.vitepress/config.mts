@@ -56,6 +56,7 @@ export default defineConfig({
         text: 'Reference',
         items: [
           { text: 'Configuration reference', link: '/guide/configuration' },
+          { text: 'Architecture & extending', link: '/guide/architecture' },
           { text: 'Comparison with stancl/tenancy', link: '/guide/comparison' },
           { text: 'Roadmap & changelog', link: '/guide/roadmap' },
         ],
