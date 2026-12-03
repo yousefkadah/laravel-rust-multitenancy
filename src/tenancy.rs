@@ -2,29 +2,27 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use laravel::db;
 use laravel::event;
 use laravel_db::db::migrations::Migrations;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::bootstrappers::{Bootstrapper, BootstrapperRegistry, TenantScope};
 use crate::config::TenancyConfig;
 use crate::database::{DatabaseManagerRegistry, TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
 use crate::events::{
-    DomainCreated, DomainDeleted, EndingTenancy, InitializingTenancy, PendingTenantCreated,
-    PendingTenantPulled, TenancyEnded, TenancyInitialized, TenantCreated, TenantCreating,
-    TenantDeleted, TenantDeleting, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+    DomainCreated, DomainDeleted, EndingTenancy, InitializingTenancy, TenancyEnded,
+    TenancyInitialized, TenantCreated, TenantCreating, TenantDeleted, TenantDeleting,
     TenantUpdated,
 };
 use crate::identification::{ResolverRegistry, TenantNotFoundHandler};
 use crate::lifecycle::{ExecutionMode, Pipeline};
 use crate::tenant::context;
 use crate::tenant::{
-    Domain, IdGenerator, Tenant, TenantRepository, keys, normalize_domain, now, validate_domain,
+    Domain, IdGenerator, Tenant, TenantRepository, normalize_domain, now, validate_domain,
     validate_id,
 };
 
@@ -138,18 +136,6 @@ impl NewTenant {
         self.data.extend(data);
         self
     }
-}
-
-/// How [`Tenancy::down`] puts a tenant into maintenance mode.
-#[derive(Debug, Clone, Default)]
-pub struct DownOptions {
-    /// A secret that lets someone through: visiting any page with `?bypass=<secret>` sets a cookie
-    /// that skips the maintenance page.
-    pub secret: Option<String>,
-    /// The message the `503` response shows.
-    pub message: Option<String>,
-    /// Seconds after which clients should retry, sent as `Retry-After`.
-    pub retry: Option<u64>,
 }
 
 /// What the [provider](crate::TenancyServiceProvider) builds the service from.
@@ -402,7 +388,7 @@ impl Tenancy {
     }
 
     /// Insert the tenant and its domains, dispatching the creation events.
-    async fn store(
+    pub(crate) async fn store(
         &self,
         id: Option<String>,
         data: Map<String, Value>,
@@ -488,7 +474,7 @@ impl Tenancy {
     }
 
     /// Delete the tenant's domains and row, without touching its database.
-    async fn remove(&self, tenant: &Tenant) -> laravel::Result<()> {
+    pub(crate) async fn remove(&self, tenant: &Tenant) -> laravel::Result<()> {
         let domains = self.inner.repository.delete(&tenant.id).await?;
         self.forget_lookups();
         for domain in domains {
@@ -772,153 +758,6 @@ impl Tenancy {
         }
         output
     }
-
-    // ---------------------------------------------------------------- maintenance mode
-
-    /// Put a tenant into maintenance mode: its requests get a `503` until [`up`](Self::up).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the tenant doesn't exist.
-    pub async fn down(&self, id: &str, options: DownOptions) -> laravel::Result<Tenant> {
-        let mut tenant = self.find_or_fail(id).await?;
-        tenant.set(
-            keys::MAINTENANCE,
-            json!({
-                "since": now().to_string(),
-                "secret": options.secret,
-                "message": options.message,
-                "retry": options.retry,
-            }),
-        );
-        let tenant = self.update(&tenant).await?;
-        event::dispatch(TenantMaintenanceModeEnabled {
-            tenant: tenant.clone(),
-        })
-        .await?;
-        Ok(tenant)
-    }
-
-    /// Bring a tenant out of maintenance mode.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the tenant doesn't exist.
-    pub async fn up(&self, id: &str) -> laravel::Result<Tenant> {
-        let mut tenant = self.find_or_fail(id).await?;
-        tenant.forget(keys::MAINTENANCE);
-        let tenant = self.update(&tenant).await?;
-        event::dispatch(TenantMaintenanceModeDisabled {
-            tenant: tenant.clone(),
-        })
-        .await?;
-        Ok(tenant)
-    }
-
-    // ---------------------------------------------------------------- the pending pool
-
-    /// Create `count` tenants into the pending pool, with their databases ready, so later sign-ups
-    /// take one instead of waiting for a database.
-    ///
-    /// # Errors
-    ///
-    /// Fails when creating a tenant fails.
-    pub async fn create_pending(&self, count: usize) -> laravel::Result<Vec<Tenant>> {
-        let mut created = Vec::with_capacity(count);
-        for _ in 0..count {
-            let mut data = Map::new();
-            data.insert(
-                keys::PENDING_SINCE.to_owned(),
-                Value::String(now().to_string()),
-            );
-            let tenant = self.store(None, data, &[]).await?;
-            if let Err(error) = self.set_up(&tenant).await {
-                let _ = self.remove(&tenant).await;
-                return Err(error);
-            }
-            event::dispatch(PendingTenantCreated {
-                tenant: tenant.clone(),
-            })
-            .await?;
-            created.push(tenant);
-        }
-        Ok(created)
-    }
-
-    /// Take the oldest tenant from the pending pool, give it `data` and `domains`, and return it.
-    /// Returns `None` when the pool is empty.
-    ///
-    /// A cache lock makes sure two sign-ups never take the same tenant.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a domain is taken or the central database can't be written.
-    pub async fn pull_pending(
-        &self,
-        data: Map<String, Value>,
-        domains: &[String],
-    ) -> laravel::Result<Option<Tenant>> {
-        let domains: Vec<String> = domains
-            .iter()
-            .map(|domain| normalize_domain(domain))
-            .collect();
-        for domain in &domains {
-            validate_domain(domain)?;
-            if self.inner.repository.find_domain(domain).await?.is_some() {
-                return Err(TenancyError::DomainTaken(domain.clone()).into());
-            }
-        }
-
-        for candidate in self.pending().await? {
-            let lock = laravel::cache::lock(
-                &format!("tenancy:pending:{}", candidate.id),
-                Duration::from_secs(30),
-            )?;
-            if !lock.acquire().await? {
-                continue;
-            }
-            let claimed = async {
-                let Some(mut tenant) = self.find(&candidate.id).await? else {
-                    return Ok(None);
-                };
-                if !tenant.is_pending() {
-                    return Ok(None);
-                }
-                tenant.forget(keys::PENDING_SINCE);
-                tenant.data.extend(data.clone());
-                let tenant = self.update(&tenant).await?;
-                for domain in &domains {
-                    let created = self.inner.repository.add_domain(&tenant.id, domain).await?;
-                    event::dispatch(DomainCreated { domain: created }).await?;
-                }
-                self.forget_lookups();
-                event::dispatch(PendingTenantPulled {
-                    tenant: tenant.clone(),
-                })
-                .await?;
-                Ok::<_, laravel::Error>(Some(tenant))
-            }
-            .await;
-            let _ = lock.release().await;
-            if let Some(tenant) = claimed? {
-                return Ok(Some(tenant));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Delete every tenant in the pending pool, with their databases. Returns how many.
-    ///
-    /// # Errors
-    ///
-    /// Fails when deleting a tenant fails.
-    pub async fn clear_pending(&self) -> laravel::Result<usize> {
-        let pending = self.pending().await?;
-        for tenant in &pending {
-            self.delete(&tenant.id).await?;
-        }
-        Ok(pending.len())
-    }
 }
 
 /// Run `future` with `connection` as its default database connection, if there is one.
@@ -960,7 +799,7 @@ mod tests {
             .set("plan", "pro");
         assert_eq!(new.id.as_deref(), Some("acme"));
         assert_eq!(new.domains, ["acme.com"]);
-        assert_eq!(new.data.get("plan"), Some(&json!("pro")));
+        assert_eq!(new.data.get("plan"), Some(&serde_json::json!("pro")));
         assert!(!new.from_pool);
         assert!(NewTenant::new().from_pool);
         assert!(!NewTenant::new().without_pool().from_pool);

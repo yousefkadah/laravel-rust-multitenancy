@@ -21,6 +21,8 @@
 
 use laravel::routing::Router;
 
+pub use crate::features::universal_routes::universal;
+
 use crate::config::TenancyConfig;
 use crate::identification::{
     CentralDomainsOnly, IdentificationStrategy, InitializeTenancyByPath,
@@ -120,13 +122,6 @@ fn tenant_path_named(route: &mut Router, parameter: &str, routes: impl FnOnce(&m
         .prefix(&format!("/{{{parameter}}}"))
         .middleware((InitializeTenancyByPath, PreventAccessFromCentralDomains))
         .group(routes);
-}
-
-/// Routes that work both in the central application and in tenants, such as a health page or
-/// shared marketing pages. Inside them, [`tenancy::current()`](crate::current) tells which one
-/// is serving the request.
-pub fn universal(route: &mut Router, routes: impl FnOnce(&mut Router)) {
-    route.prefix("").group(routes);
 }
 
 fn is_host(domain: &str) -> bool {

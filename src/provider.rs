@@ -13,6 +13,7 @@ use crate::bootstrappers::session::ScopeSessions;
 use crate::bootstrappers::{Bootstrapper, BootstrapperKind, BootstrapperRegistry};
 use crate::config::TenancyConfig;
 use crate::database::{DatabaseDriver, DatabaseManager, DatabaseManagerRegistry};
+use crate::features::{Feature, TenantAssets};
 use crate::identification::{
     IdentificationStrategy, IdentifyTenant, NotFound, Resolver, ResolverRegistry,
     TenantNotFoundHandler,
@@ -53,6 +54,7 @@ pub struct TenancyServiceProvider {
     not_found: Arc<dyn TenantNotFoundHandler>,
     create_pipeline: Pipeline,
     delete_pipeline: Pipeline,
+    features: Vec<Arc<dyn Feature>>,
 }
 
 impl Default for TenancyServiceProvider {
@@ -68,6 +70,7 @@ impl Default for TenancyServiceProvider {
             not_found: Arc::new(NotFound),
             create_pipeline: Pipeline::create(),
             delete_pipeline: Pipeline::delete(),
+            features: vec![Arc::new(TenantAssets)],
         }
     }
 }
@@ -77,6 +80,13 @@ impl std::fmt::Debug for TenancyServiceProvider {
         f.debug_struct("TenancyServiceProvider")
             .field("seeder", &self.seeder.is_some())
             .field("bootstrappers", &self.bootstrappers)
+            .field("resolvers", &self.resolvers)
+            .field("create_pipeline", &self.create_pipeline)
+            .field("delete_pipeline", &self.delete_pipeline)
+            .field(
+                "features",
+                &self.features.iter().map(|f| f.name()).collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -171,6 +181,13 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// Add a [`Feature`] that registers itself at startup.
+    #[must_use]
+    pub fn feature(mut self, feature: impl Feature) -> Self {
+        self.features.push(Arc::new(feature));
+        self
+    }
+
     /// Add a [`Bootstrapper`] of your own.
     #[must_use]
     pub fn bootstrapper(mut self, bootstrapper: impl Bootstrapper) -> Self {
@@ -250,7 +267,9 @@ impl ServiceProvider for TenancyServiceProvider {
         app.middleware().web(|web| {
             web.append(ScopeSessions);
         });
-        crate::features::register(app, &config);
+        for feature in &self.features {
+            feature.register(app, &config);
+        }
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

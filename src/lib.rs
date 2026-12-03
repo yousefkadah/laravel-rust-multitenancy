@@ -44,10 +44,11 @@ pub use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
 pub use crate::config::TenancyConfig;
 pub use crate::database::{DatabaseDriver, PostgresMode};
 pub use crate::error::TenancyError;
+pub use crate::features::DownOptions;
 pub use crate::identification::{IdentificationStrategy, routes};
 pub use crate::lifecycle::{ExecutionMode, LifecycleStep};
 pub use crate::provider::TenancyServiceProvider;
-pub use crate::tenancy::{DownOptions, NewTenant, Tenancy};
+pub use crate::tenancy::{NewTenant, Tenancy};
 pub use crate::tenant::context::{current, current_id, initialized};
 pub use crate::tenant::{Domain, Tenant, TenantStatus};
 
