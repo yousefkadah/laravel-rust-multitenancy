@@ -45,7 +45,12 @@ pub fn disk(name: &str) -> laravel::Result<Disk> {
     let Some(config) = app.get::<TenancyConfig>() else {
         return storage::disk(name);
     };
-    if !config.bootstraps("filesystem") || !config.filesystem_disks.iter().any(|disk| disk.trim() == name) {
+    if !config.bootstraps("filesystem")
+        || !config
+            .filesystem_disks
+            .iter()
+            .any(|disk| disk.trim() == name)
+    {
         return storage::disk(name);
     }
     let Some(DiskConfig::Local(local)) = app.filesystems.disks.get(name) else {
@@ -53,8 +58,16 @@ pub fn disk(name: &str) -> laravel::Result<Disk> {
     };
 
     let root = root_for(local, &config.filesystem_suffix_for(&tenant.id));
-    let key = (name.to_owned(), tenant.id.clone(), app.app.base_path.join(&root));
-    if let Some(disk) = built().lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+    let key = (
+        name.to_owned(),
+        tenant.id.clone(),
+        app.app.base_path.join(&root),
+    );
+    if let Some(disk) = built()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+    {
         return Ok(disk.clone());
     }
 
@@ -104,9 +117,10 @@ pub fn path(path: &str) -> String {
     let Some(tenant) = crate::context::current() else {
         return path.to_owned();
     };
-    let suffix = laravel::config()
-        .get::<TenancyConfig>()
-        .map_or_else(|| format!("tenant{}", tenant.id), |config| config.filesystem_suffix_for(&tenant.id));
+    let suffix = laravel::config().get::<TenancyConfig>().map_or_else(
+        || format!("tenant{}", tenant.id),
+        |config| config.filesystem_suffix_for(&tenant.id),
+    );
     format!("{suffix}/{}", path.trim_start_matches('/'))
 }
 

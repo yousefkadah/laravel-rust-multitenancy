@@ -76,7 +76,10 @@ fn from_context() -> Option<Tenant> {
 }
 
 /// Run `future` with `tenant` (or no tenant) as the task-local tenant.
-pub(crate) fn scope<F: Future>(tenant: Option<Arc<Tenant>>, future: F) -> impl Future<Output = F::Output> {
+pub(crate) fn scope<F: Future>(
+    tenant: Option<Arc<Tenant>>,
+    future: F,
+) -> impl Future<Output = F::Output> {
     CURRENT.scope(tenant, future)
 }
 
@@ -96,7 +99,10 @@ pub(crate) fn set_context_values(
     propagate: bool,
 ) -> Option<(Option<Value>, Option<Value>)> {
     Context::current()?;
-    let previous = (context::get_hidden::<Value>(CONTEXT_KEY), context::get::<Value>(LOG_KEY));
+    let previous = (
+        context::get_hidden::<Value>(CONTEXT_KEY),
+        context::get::<Value>(LOG_KEY),
+    );
     match tenant {
         Some(tenant) => {
             if propagate {

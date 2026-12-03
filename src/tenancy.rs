@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use laravel::db::{self, AnyConnection};
-use laravel_db::db::migrations::{Migrations, Migrator};
 use laravel::event;
 use laravel::time::Timestamp;
+use laravel_db::db::migrations::{Migrations, Migrator};
 use serde_json::{Map, Value, json};
 
 use crate::bootstrap::Bootstrapper;
@@ -18,10 +18,11 @@ use crate::context;
 use crate::database::{TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
 use crate::events::{
-    CreatingDatabase, DatabaseCreated, DatabaseDeleted, DatabaseMigrated, DatabaseSeeded, DeletingDatabase,
-    DomainCreated, DomainDeleted, EndingTenancy, InitializingTenancy, MigratingDatabase, PendingTenantCreated,
-    PendingTenantPulled, SeedingDatabase, TenancyEnded, TenancyInitialized, TenantCreated, TenantCreating,
-    TenantDeleted, TenantDeleting, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantUpdated,
+    CreatingDatabase, DatabaseCreated, DatabaseDeleted, DatabaseMigrated, DatabaseSeeded,
+    DeletingDatabase, DomainCreated, DomainDeleted, EndingTenancy, InitializingTenancy,
+    MigratingDatabase, PendingTenantCreated, PendingTenantPulled, SeedingDatabase, TenancyEnded,
+    TenancyInitialized, TenantCreated, TenantCreating, TenantDeleted, TenantDeleting,
+    TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantUpdated,
 };
 use crate::tenant::{Domain, Tenant, generate_id, keys, normalize_domain, validate_id};
 
@@ -206,10 +207,13 @@ impl Tenancy {
             return Ok(None);
         }
         let central = self.central_db()?;
-        let row = db::query!(central, "SELECT id, data, created_at, updated_at FROM tenants WHERE id = {id}")
-            .use_write_connection()
-            .select_one()
-            .await?;
+        let row = db::query!(
+            central,
+            "SELECT id, data, created_at, updated_at FROM tenants WHERE id = {id}"
+        )
+        .use_write_connection()
+        .select_one()
+        .await?;
         row.as_ref().map(Tenant::from_row).transpose()
     }
 
@@ -245,7 +249,12 @@ impl Tenancy {
     ///
     /// Fails when the central database can't be read.
     pub async fn all(&self) -> laravel::Result<Vec<Tenant>> {
-        Ok(self.all_with_pending().await?.into_iter().filter(|tenant| !tenant.is_pending()).collect())
+        Ok(self
+            .all_with_pending()
+            .await?
+            .into_iter()
+            .filter(|tenant| !tenant.is_pending())
+            .collect())
     }
 
     /// The tenants waiting in the pending pool, oldest first.
@@ -254,7 +263,12 @@ impl Tenancy {
     ///
     /// Fails when the central database can't be read.
     pub async fn pending(&self) -> laravel::Result<Vec<Tenant>> {
-        Ok(self.all_with_pending().await?.into_iter().filter(Tenant::is_pending).collect())
+        Ok(self
+            .all_with_pending()
+            .await?
+            .into_iter()
+            .filter(Tenant::is_pending)
+            .collect())
     }
 
     /// Every tenant, pending ones included, oldest first.
@@ -264,10 +278,13 @@ impl Tenancy {
     /// Fails when the central database can't be read.
     pub async fn all_with_pending(&self) -> laravel::Result<Vec<Tenant>> {
         let central = self.central_db()?;
-        let rows = db::query!(central, "SELECT id, data, created_at, updated_at FROM tenants ORDER BY created_at, id")
-            .use_write_connection()
-            .select()
-            .await?;
+        let rows = db::query!(
+            central,
+            "SELECT id, data, created_at, updated_at FROM tenants ORDER BY created_at, id"
+        )
+        .use_write_connection()
+        .select()
+        .await?;
         rows.iter().map(Tenant::from_row).collect()
     }
 
@@ -294,10 +311,13 @@ impl Tenancy {
     /// Fails when the central database can't be read.
     pub async fn domains(&self, tenant_id: &str) -> laravel::Result<Vec<Domain>> {
         let central = self.central_db()?;
-        db::query!(central, "SELECT id, domain, tenant_id FROM domains WHERE tenant_id = {tenant_id} ORDER BY id")
-            .use_write_connection()
-            .select_as::<Domain>()
-            .await
+        db::query!(
+            central,
+            "SELECT id, domain, tenant_id FROM domains WHERE tenant_id = {tenant_id} ORDER BY id"
+        )
+        .use_write_connection()
+        .select_as::<Domain>()
+        .await
     }
 
     /// Every domain of every tenant.
@@ -307,10 +327,13 @@ impl Tenancy {
     /// Fails when the central database can't be read.
     pub async fn all_domains(&self) -> laravel::Result<Vec<Domain>> {
         let central = self.central_db()?;
-        db::query!(central, "SELECT id, domain, tenant_id FROM domains ORDER BY tenant_id, id")
-            .use_write_connection()
-            .select_as::<Domain>()
-            .await
+        db::query!(
+            central,
+            "SELECT id, domain, tenant_id FROM domains ORDER BY tenant_id, id"
+        )
+        .use_write_connection()
+        .select_as::<Domain>()
+        .await
     }
 
     /// Find the tenant a domain belongs to. `domain` is a full hostname or a subdomain label, as
@@ -344,7 +367,11 @@ impl Tenancy {
         if self.inner.config.resolver_cache_ttl == 0 {
             return None;
         }
-        let lookups = self.inner.lookups.lock().unwrap_or_else(PoisonError::into_inner);
+        let lookups = self
+            .inner
+            .lookups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         lookups
             .get(key)
             .filter(|(_, expires)| *expires > Instant::now())
@@ -356,7 +383,11 @@ impl Tenancy {
         if ttl == 0 {
             return;
         }
-        let mut lookups = self.inner.lookups.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut lookups = self
+            .inner
+            .lookups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if lookups.len() > 10_000 {
             let now = Instant::now();
             lookups.retain(|_, (_, expires)| *expires > now);
@@ -367,7 +398,11 @@ impl Tenancy {
     /// Forget every cached lookup. Creating, updating and deleting tenants and domains does this
     /// for you, in this process.
     pub fn forget_lookups(&self) {
-        self.inner.lookups.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.inner
+            .lookups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     // ---------------------------------------------------------------- creating and changing tenants
@@ -409,10 +444,18 @@ impl Tenancy {
     }
 
     /// Insert the tenant and its domains, dispatching the creation events.
-    async fn store(&self, id: Option<String>, data: Map<String, Value>, domains: &[String]) -> laravel::Result<Tenant> {
+    async fn store(
+        &self,
+        id: Option<String>,
+        data: Map<String, Value>,
+        domains: &[String],
+    ) -> laravel::Result<Tenant> {
         let id = id.unwrap_or_else(generate_id);
         validate_id(&id)?;
-        let domains: Vec<String> = domains.iter().map(|domain| normalize_domain(domain)).collect();
+        let domains: Vec<String> = domains
+            .iter()
+            .map(|domain| normalize_domain(domain))
+            .collect();
         for domain in &domains {
             validate_domain(domain)?;
         }
@@ -431,7 +474,10 @@ impl Tenancy {
         tenant.created_at = Some(now);
         tenant.updated_at = Some(now);
 
-        event::dispatch(TenantCreating { tenant: tenant.clone() }).await?;
+        event::dispatch(TenantCreating {
+            tenant: tenant.clone(),
+        })
+        .await?;
 
         let central = self.central_db()?;
         let created = central
@@ -452,14 +498,22 @@ impl Tenancy {
             .await?;
 
         self.forget_lookups();
-        event::dispatch(TenantCreated { tenant: tenant.clone() }).await?;
+        event::dispatch(TenantCreated {
+            tenant: tenant.clone(),
+        })
+        .await?;
         for domain in created {
             event::dispatch(DomainCreated { domain }).await?;
         }
         Ok(tenant)
     }
 
-    async fn insert_domain(&self, central: &AnyConnection, tenant_id: &str, domain: &str) -> laravel::Result<Domain> {
+    async fn insert_domain(
+        &self,
+        central: &AnyConnection,
+        tenant_id: &str,
+        domain: &str,
+    ) -> laravel::Result<Domain> {
         let now = now();
         db::query!(
             central,
@@ -467,19 +521,25 @@ impl Tenancy {
         )
         .insert()
         .await?;
-        db::query!(central, "SELECT id, domain, tenant_id FROM domains WHERE domain = {domain}")
-            .use_write_connection()
-            .select_one_as::<Domain>()
-            .await?
-            .ok_or_else(|| laravel::Error::msg(format!("the domain `{domain}` wasn't stored")))
+        db::query!(
+            central,
+            "SELECT id, domain, tenant_id FROM domains WHERE domain = {domain}"
+        )
+        .use_write_connection()
+        .select_one_as::<Domain>()
+        .await?
+        .ok_or_else(|| laravel::Error::msg(format!("the domain `{domain}` wasn't stored")))
     }
 
     async fn find_by_domain_uncached(&self, domain: &str) -> laravel::Result<Option<Domain>> {
         let central = self.central_db()?;
-        db::query!(central, "SELECT id, domain, tenant_id FROM domains WHERE domain = {domain}")
-            .use_write_connection()
-            .select_one_as::<Domain>()
-            .await
+        db::query!(
+            central,
+            "SELECT id, domain, tenant_id FROM domains WHERE domain = {domain}"
+        )
+        .use_write_connection()
+        .select_one_as::<Domain>()
+        .await
     }
 
     /// Save a tenant's attributes.
@@ -493,14 +553,20 @@ impl Tenancy {
         tenant.updated_at = Some(now);
         let (id, data) = (&tenant.id, Value::Object(tenant.data.clone()));
         let central = self.central_db()?;
-        let updated = db::query!(central, "UPDATE tenants SET data = {data}, updated_at = {now} WHERE id = {id}")
-            .update()
-            .await?;
+        let updated = db::query!(
+            central,
+            "UPDATE tenants SET data = {data}, updated_at = {now} WHERE id = {id}"
+        )
+        .update()
+        .await?;
         if updated == 0 {
             return Err(TenancyError::TenantNotFound(tenant.id).into());
         }
         self.forget_lookups();
-        event::dispatch(TenantUpdated { tenant: tenant.clone() }).await?;
+        event::dispatch(TenantUpdated {
+            tenant: tenant.clone(),
+        })
+        .await?;
         Ok(tenant)
     }
 
@@ -512,7 +578,10 @@ impl Tenancy {
     /// Fails when the tenant doesn't exist, or a step fails.
     pub async fn delete(&self, id: &str) -> laravel::Result<()> {
         let tenant = self.find_or_fail(id).await?;
-        event::dispatch(TenantDeleting { tenant: tenant.clone() }).await?;
+        event::dispatch(TenantDeleting {
+            tenant: tenant.clone(),
+        })
+        .await?;
         self.tear_down(&tenant).await?;
         self.remove(&tenant).await?;
         event::dispatch(TenantDeleted { tenant }).await?;
@@ -526,8 +595,12 @@ impl Tenancy {
         let id = &tenant.id;
         central
             .transaction(async |_| {
-                db::query!(central, "DELETE FROM domains WHERE tenant_id = {id}").delete().await?;
-                db::query!(central, "DELETE FROM tenants WHERE id = {id}").delete().await?;
+                db::query!(central, "DELETE FROM domains WHERE tenant_id = {id}")
+                    .delete()
+                    .await?;
+                db::query!(central, "DELETE FROM tenants WHERE id = {id}")
+                    .delete()
+                    .await?;
                 Ok(())
             })
             .await?;
@@ -553,7 +626,10 @@ impl Tenancy {
         let central = self.central_db()?;
         let created = self.insert_domain(&central, &tenant.id, &domain).await?;
         self.forget_lookups();
-        event::dispatch(DomainCreated { domain: created.clone() }).await?;
+        event::dispatch(DomainCreated {
+            domain: created.clone(),
+        })
+        .await?;
         Ok(created)
     }
 
@@ -568,7 +644,9 @@ impl Tenancy {
             return Ok(false);
         };
         let central = self.central_db()?;
-        db::query!(central, "DELETE FROM domains WHERE domain = {domain}").delete().await?;
+        db::query!(central, "DELETE FROM domains WHERE domain = {domain}")
+            .delete()
+            .await?;
         self.forget_lookups();
         event::dispatch(DomainDeleted { domain: found }).await?;
         Ok(true)
@@ -595,11 +673,17 @@ impl Tenancy {
         let config = &self.inner.config;
         if config.create_database && tenant.manages_database() {
             let database = self.database(tenant)?;
-            event::dispatch(CreatingDatabase { tenant: tenant.clone() }).await?;
+            event::dispatch(CreatingDatabase {
+                tenant: tenant.clone(),
+            })
+            .await?;
             if !database.exists().await? {
                 database.create().await?;
             }
-            event::dispatch(DatabaseCreated { tenant: tenant.clone() }).await?;
+            event::dispatch(DatabaseCreated {
+                tenant: tenant.clone(),
+            })
+            .await?;
         }
         if config.migrate_database {
             self.migrate(tenant).await?;
@@ -620,9 +704,15 @@ impl Tenancy {
         let database = self.database(tenant)?;
         self.inner.connections.forget(&database.connection);
         if self.inner.config.delete_database && tenant.manages_database() {
-            event::dispatch(DeletingDatabase { tenant: tenant.clone() }).await?;
+            event::dispatch(DeletingDatabase {
+                tenant: tenant.clone(),
+            })
+            .await?;
             database.delete().await?;
-            event::dispatch(DatabaseDeleted { tenant: tenant.clone() }).await?;
+            event::dispatch(DatabaseDeleted {
+                tenant: tenant.clone(),
+            })
+            .await?;
         }
         Ok(())
     }
@@ -633,7 +723,10 @@ impl Tenancy {
     ///
     /// Fails when a migration fails.
     pub async fn migrate(&self, tenant: &Tenant) -> laravel::Result<usize> {
-        event::dispatch(MigratingDatabase { tenant: tenant.clone() }).await?;
+        event::dispatch(MigratingDatabase {
+            tenant: tenant.clone(),
+        })
+        .await?;
         let ran = self
             .run_quietly(tenant, async {
                 let migrator = Migrator {
@@ -645,7 +738,10 @@ impl Tenancy {
                     .await
             })
             .await??;
-        event::dispatch(DatabaseMigrated { tenant: tenant.clone() }).await?;
+        event::dispatch(DatabaseMigrated {
+            tenant: tenant.clone(),
+        })
+        .await?;
         Ok(ran)
     }
 
@@ -674,12 +770,20 @@ impl Tenancy {
                 "no tenant seeder is registered: call `tenant_seeder` on the TenancyServiceProvider",
             ));
         };
-        event::dispatch(SeedingDatabase { tenant: tenant.clone() }).await?;
+        event::dispatch(SeedingDatabase {
+            tenant: tenant.clone(),
+        })
+        .await?;
         self.run(tenant, async move {
-            laravel_db::db::seeders::run(seeder(), BTreeSet::new(), None).await.map(|_| ())
+            laravel_db::db::seeders::run(seeder(), BTreeSet::new(), None)
+                .await
+                .map(|_| ())
         })
         .await??;
-        event::dispatch(DatabaseSeeded { tenant: tenant.clone() }).await?;
+        event::dispatch(DatabaseSeeded {
+            tenant: tenant.clone(),
+        })
+        .await?;
         Ok(())
     }
 
@@ -703,7 +807,8 @@ impl Tenancy {
     /// Fails when the tenant's connection can't be prepared or a bootstrapper fails. The future's
     /// own output is returned inside the `Ok`.
     pub async fn run<F: Future>(&self, tenant: &Tenant, future: F) -> laravel::Result<F::Output> {
-        self.scoped(Arc::new(tenant.clone()), future, true, true).await
+        self.scoped(Arc::new(tenant.clone()), future, true, true)
+            .await
     }
 
     /// [`run`](Self::run) the tenant with the given ID.
@@ -718,8 +823,13 @@ impl Tenancy {
 
     /// Run `future` as the tenant without dispatching the initialization events, for the package's
     /// own maintenance work.
-    async fn run_quietly<F: Future>(&self, tenant: &Tenant, future: F) -> laravel::Result<F::Output> {
-        self.scoped(Arc::new(tenant.clone()), future, false, true).await
+    async fn run_quietly<F: Future>(
+        &self,
+        tenant: &Tenant,
+        future: F,
+    ) -> laravel::Result<F::Output> {
+        self.scoped(Arc::new(tenant.clone()), future, false, true)
+            .await
     }
 
     /// Run `future` for each tenant in turn, as that tenant. `ids` selects the tenants; an empty
@@ -729,7 +839,11 @@ impl Tenancy {
     ///
     /// Fails when a selected tenant doesn't exist. A tenant whose closure fails doesn't stop the
     /// others: its error is in the returned list.
-    pub async fn run_for_each<T, F, Fut>(&self, ids: &[String], mut callback: F) -> laravel::Result<Vec<(Tenant, laravel::Result<T>)>>
+    pub async fn run_for_each<T, F, Fut>(
+        &self,
+        ids: &[String],
+        mut callback: F,
+    ) -> laravel::Result<Vec<(Tenant, laravel::Result<T>)>>
     where
         F: FnMut(Tenant) -> Fut,
         Fut: Future<Output = laravel::Result<T>>,
@@ -757,7 +871,11 @@ impl Tenancy {
     /// ```
     pub async fn central<F: Future>(&self, future: F) -> F::Output {
         let previous = context::set_context_values(None, true);
-        let output = context::scope(None, db::using_connection(self.inner.central.clone(), future)).await;
+        let output = context::scope(
+            None,
+            db::using_connection(self.inner.central.clone(), future),
+        )
+        .await;
         context::restore_context_values(previous);
         output
     }
@@ -772,7 +890,10 @@ impl Tenancy {
     ) -> laravel::Result<F::Output> {
         let config = &self.inner.config;
         if events {
-            event::dispatch(InitializingTenancy { tenant: (*tenant).clone() }).await?;
+            event::dispatch(InitializingTenancy {
+                tenant: (*tenant).clone(),
+            })
+            .await?;
         }
 
         let database = if config.bootstraps("database") {
@@ -780,9 +901,11 @@ impl Tenancy {
         } else {
             None
         };
-        let lease = database
-            .as_ref()
-            .map(|database| self.inner.connections.lease(database, config.db_max_tenant_connections));
+        let lease = database.as_ref().map(|database| {
+            self.inner
+                .connections
+                .lease(database, config.db_max_tenant_connections)
+        });
 
         let previous = if set_context {
             context::set_context_values(Some(&tenant), config.bootstraps("queue"))
@@ -795,7 +918,9 @@ impl Tenancy {
             if let Err(error) = bootstrapper.bootstrap(&tenant).await {
                 revert(&booted, &tenant).await;
                 context::restore_context_values(previous);
-                return Err(error.context(format!("the `{}` bootstrapper failed", bootstrapper.name())));
+                return Err(
+                    error.context(format!("the `{}` bootstrapper failed", bootstrapper.name()))
+                );
             }
             booted.push(Arc::clone(bootstrapper));
         }
@@ -803,10 +928,18 @@ impl Tenancy {
         let inner_tenant = Arc::clone(&tenant);
         let body = async move {
             if events {
-                event::dispatch(TenancyInitialized { tenant: (*inner_tenant).clone() }).await?;
+                event::dispatch(TenancyInitialized {
+                    tenant: (*inner_tenant).clone(),
+                })
+                .await?;
             }
             let output = future.await;
-            if events && let Err(error) = event::dispatch(EndingTenancy { tenant: (*inner_tenant).clone() }).await {
+            if events
+                && let Err(error) = event::dispatch(EndingTenancy {
+                    tenant: (*inner_tenant).clone(),
+                })
+                .await
+            {
                 laravel::report(error);
             }
             Ok::<_, laravel::Error>(output)
@@ -814,7 +947,11 @@ impl Tenancy {
 
         let output = match &database {
             Some(database) => {
-                context::scope(Some(Arc::clone(&tenant)), db::using_connection(database.connection.clone(), body)).await
+                context::scope(
+                    Some(Arc::clone(&tenant)),
+                    db::using_connection(database.connection.clone(), body),
+                )
+                .await
             }
             None => context::scope(Some(Arc::clone(&tenant)), body).await,
         };
@@ -822,7 +959,12 @@ impl Tenancy {
         revert(&booted, &tenant).await;
         context::restore_context_values(previous);
         drop(lease);
-        if events && let Err(error) = event::dispatch(TenancyEnded { tenant: (*tenant).clone() }).await {
+        if events
+            && let Err(error) = event::dispatch(TenancyEnded {
+                tenant: (*tenant).clone(),
+            })
+            .await
+        {
             laravel::report(error);
         }
         output
@@ -847,7 +989,10 @@ impl Tenancy {
             }),
         );
         let tenant = self.update(&tenant).await?;
-        event::dispatch(TenantMaintenanceModeEnabled { tenant: tenant.clone() }).await?;
+        event::dispatch(TenantMaintenanceModeEnabled {
+            tenant: tenant.clone(),
+        })
+        .await?;
         Ok(tenant)
     }
 
@@ -860,7 +1005,10 @@ impl Tenancy {
         let mut tenant = self.find_or_fail(id).await?;
         tenant.forget(keys::MAINTENANCE);
         let tenant = self.update(&tenant).await?;
-        event::dispatch(TenantMaintenanceModeDisabled { tenant: tenant.clone() }).await?;
+        event::dispatch(TenantMaintenanceModeDisabled {
+            tenant: tenant.clone(),
+        })
+        .await?;
         Ok(tenant)
     }
 
@@ -876,13 +1024,19 @@ impl Tenancy {
         let mut created = Vec::with_capacity(count);
         for _ in 0..count {
             let mut data = Map::new();
-            data.insert(keys::PENDING_SINCE.to_owned(), Value::String(now().to_string()));
+            data.insert(
+                keys::PENDING_SINCE.to_owned(),
+                Value::String(now().to_string()),
+            );
             let tenant = self.store(None, data, &[]).await?;
             if let Err(error) = self.set_up(&tenant).await {
                 let _ = self.remove(&tenant).await;
                 return Err(error);
             }
-            event::dispatch(PendingTenantCreated { tenant: tenant.clone() }).await?;
+            event::dispatch(PendingTenantCreated {
+                tenant: tenant.clone(),
+            })
+            .await?;
             created.push(tenant);
         }
         Ok(created)
@@ -896,8 +1050,15 @@ impl Tenancy {
     /// # Errors
     ///
     /// Fails when a domain is taken or the central database can't be written.
-    pub async fn pull_pending(&self, data: Map<String, Value>, domains: &[String]) -> laravel::Result<Option<Tenant>> {
-        let domains: Vec<String> = domains.iter().map(|domain| normalize_domain(domain)).collect();
+    pub async fn pull_pending(
+        &self,
+        data: Map<String, Value>,
+        domains: &[String],
+    ) -> laravel::Result<Option<Tenant>> {
+        let domains: Vec<String> = domains
+            .iter()
+            .map(|domain| normalize_domain(domain))
+            .collect();
         for domain in &domains {
             validate_domain(domain)?;
             if self.find_by_domain_uncached(domain).await?.is_some() {
@@ -906,7 +1067,10 @@ impl Tenancy {
         }
 
         for candidate in self.pending().await? {
-            let lock = laravel::cache::lock(&format!("tenancy:pending:{}", candidate.id), Duration::from_secs(30))?;
+            let lock = laravel::cache::lock(
+                &format!("tenancy:pending:{}", candidate.id),
+                Duration::from_secs(30),
+            )?;
             if !lock.acquire().await? {
                 continue;
             }
@@ -926,7 +1090,10 @@ impl Tenancy {
                     event::dispatch(DomainCreated { domain: created }).await?;
                 }
                 self.forget_lookups();
-                event::dispatch(PendingTenantPulled { tenant: tenant.clone() }).await?;
+                event::dispatch(PendingTenantPulled {
+                    tenant: tenant.clone(),
+                })
+                .await?;
                 Ok::<_, laravel::Error>(Some(tenant))
             }
             .await;
@@ -955,7 +1122,10 @@ impl Tenancy {
 async fn revert(booted: &[Arc<dyn Bootstrapper>], tenant: &Tenant) {
     for bootstrapper in booted.iter().rev() {
         if let Err(error) = bootstrapper.revert(tenant).await {
-            laravel::report(error.context(format!("reverting the `{}` bootstrapper failed", bootstrapper.name())));
+            laravel::report(error.context(format!(
+                "reverting the `{}` bootstrapper failed",
+                bootstrapper.name()
+            )));
         }
     }
 }
@@ -1000,7 +1170,9 @@ mod tests {
 
     #[test]
     fn new_tenants_build_up() {
-        let new = NewTenant::with_id("acme").domain("acme.com").set("plan", "pro");
+        let new = NewTenant::with_id("acme")
+            .domain("acme.com")
+            .set("plan", "pro");
         assert_eq!(new.id.as_deref(), Some("acme"));
         assert_eq!(new.domains, ["acme.com"]);
         assert_eq!(new.data.get("plan"), Some(&json!("pro")));

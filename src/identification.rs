@@ -38,7 +38,11 @@ pub const BYPASS_COOKIE: &str = "tenancy_bypass";
 ///
 /// Fails with [`TenancyError::CouldNotIdentify`] when the request names a tenant that doesn't
 /// exist, and when the central database can't be read.
-pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request) -> laravel::Result<Option<Tenant>> {
+pub async fn identify(
+    tenancy: &Tenancy,
+    mode: Identification,
+    request: &Request,
+) -> laravel::Result<Option<Tenant>> {
     let config = tenancy.config();
     let found = match mode {
         Identification::Domain => {
@@ -46,10 +50,13 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
             if config.is_central_domain(&host) {
                 return Ok(None);
             }
-            tenancy.find_by_domain(&host).await?.ok_or(TenancyError::CouldNotIdentify {
-                by: "domain",
-                value: host,
-            })?
+            tenancy
+                .find_by_domain(&host)
+                .await?
+                .ok_or(TenancyError::CouldNotIdentify {
+                    by: "domain",
+                    value: host,
+                })?
         }
         Identification::Subdomain => {
             let host = request.host();
@@ -63,10 +70,13 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
                 }
                 .into());
             };
-            tenancy.find_by_domain(&label).await?.ok_or(TenancyError::CouldNotIdentify {
-                by: "subdomain",
-                value: host,
-            })?
+            tenancy
+                .find_by_domain(&label)
+                .await?
+                .ok_or(TenancyError::CouldNotIdentify {
+                    by: "subdomain",
+                    value: host,
+                })?
         }
         Identification::DomainOrSubdomain => {
             let host = request.host();
@@ -80,7 +90,10 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
                 },
                 None => tenancy.find_by_domain(&host).await?,
             };
-            found.ok_or(TenancyError::CouldNotIdentify { by: "domain", value: host })?
+            found.ok_or(TenancyError::CouldNotIdentify {
+                by: "domain",
+                value: host,
+            })?
         }
         Identification::RequestData => {
             let Some(id) = request_data(request, &config.header, &config.query_parameter) else {
@@ -89,7 +102,10 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
             tenancy
                 .find_cached(&id)
                 .await?
-                .ok_or(TenancyError::CouldNotIdentify { by: "request data", value: id })?
+                .ok_or(TenancyError::CouldNotIdentify {
+                    by: "request data",
+                    value: id,
+                })?
         }
         Identification::Origin => {
             let Some(host) = request
@@ -105,7 +121,10 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
             tenancy
                 .find_by_domain(&host)
                 .await?
-                .ok_or(TenancyError::CouldNotIdentify { by: "origin", value: host })?
+                .ok_or(TenancyError::CouldNotIdentify {
+                    by: "origin",
+                    value: host,
+                })?
         }
         Identification::Path => {
             let Some(id) = request.route(&config.path_parameter).map(str::to_owned) else {
@@ -114,7 +133,10 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
             tenancy
                 .find_cached(&id)
                 .await?
-                .ok_or(TenancyError::CouldNotIdentify { by: "path", value: id })?
+                .ok_or(TenancyError::CouldNotIdentify {
+                    by: "path",
+                    value: id,
+                })?
         }
         Identification::Manual => return Ok(None),
     };
@@ -131,7 +153,11 @@ pub async fn identify(tenancy: &Tenancy, mode: Identification, request: &Request
 
 /// The tenant ID a request names in the header, or else the query parameter.
 fn request_data(request: &Request, header: &str, parameter: &str) -> Option<String> {
-    if let Some(id) = request.header(header).map(str::trim).filter(|id| !id.is_empty()) {
+    if let Some(id) = request
+        .header(header)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
         return Some(id.to_owned());
     }
     query_value(request, parameter)
@@ -153,7 +179,12 @@ fn cookie(request: &Request, name: &str) -> Option<String> {
 }
 
 /// Run the rest of the request as `tenant`, after checking its maintenance mode.
-async fn initialize(tenancy: &Tenancy, tenant: Tenant, request: Request, next: Next) -> laravel::Result<Response> {
+async fn initialize(
+    tenancy: &Tenancy,
+    tenant: Tenant,
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
     let mut bypass_cookie = None;
     if tenant.is_down() {
         let secret = tenant
@@ -163,9 +194,13 @@ async fn initialize(tenancy: &Tenancy, tenant: Tenant, request: Request, next: N
             .and_then(|secret| secret.as_str())
             .map(str::to_owned);
         let allowed = match &secret {
-            Some(secret) if cookie(&request, BYPASS_COOKIE).as_deref() == Some(secret.as_str()) => true,
+            Some(secret) if cookie(&request, BYPASS_COOKIE).as_deref() == Some(secret.as_str()) => {
+                true
+            }
             Some(secret) if query_value(&request, "bypass").as_deref() == Some(secret.as_str()) => {
-                bypass_cookie = Some(format!("{BYPASS_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Lax"));
+                bypass_cookie = Some(format!(
+                    "{BYPASS_COOKIE}={secret}; Path=/; HttpOnly; SameSite=Lax"
+                ));
                 true
             }
             _ => false,
@@ -175,7 +210,9 @@ async fn initialize(tenancy: &Tenancy, tenant: Tenant, request: Request, next: N
         }
     }
 
-    let response = tenancy.scoped(Arc::new(tenant), next.run(request), true, true).await?;
+    let response = tenancy
+        .scoped(Arc::new(tenant), next.run(request), true, true)
+        .await?;
     Ok(match bypass_cookie {
         Some(cookie) => response.with_header("set-cookie", cookie),
         None => response,
@@ -209,7 +246,11 @@ impl Middleware for IdentifyTenant {
 
 /// Route middleware that identifies the tenant with one mode, and requires one. Skipped when a
 /// tenant is already active, such as one the global middleware identified.
-async fn initialize_by(mode: Identification, request: Request, next: Next) -> laravel::Result<Response> {
+async fn initialize_by(
+    mode: Identification,
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
     if crate::context::current().is_some() {
         return Ok(next.run(request).await);
     }
@@ -296,7 +337,11 @@ impl Middleware for PreventAccessFromUnwantedDomains {
         let tenancy = crate::tenancy().await?;
         let host = request.host();
         if crate::context::current().is_none() && !tenancy.config().is_central_domain(&host) {
-            return Err(TenancyError::CouldNotIdentify { by: "domain", value: host }.into());
+            return Err(TenancyError::CouldNotIdentify {
+                by: "domain",
+                value: host,
+            }
+            .into());
         }
         Ok(next.run(request).await)
     }

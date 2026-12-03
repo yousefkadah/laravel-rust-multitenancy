@@ -46,7 +46,10 @@ pub async fn tenant_aware(next: Next) -> laravel::Result<()> {
     let Some(snapshot) = crate::context::current() else {
         return next.run().await;
     };
-    if crate::context::in_scope() {
+    // The `sync` connection runs jobs inside the dispatching task, where the tenant may still be
+    // in scope but the database default has been reset: check the connection, not the scope.
+    let connection = crate::database::connection_name(&snapshot.id);
+    if laravel::db::manager().default_connection_name() == connection {
         return next.run().await;
     }
     let tenancy = crate::tenancy().await?;

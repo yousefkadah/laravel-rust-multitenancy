@@ -100,7 +100,9 @@ impl Tenant {
     /// Whether the tenant is in maintenance mode.
     #[must_use]
     pub fn is_down(&self) -> bool {
-        self.data.get(keys::MAINTENANCE).is_some_and(|value| !value.is_null())
+        self.data
+            .get(keys::MAINTENANCE)
+            .is_some_and(|value| !value.is_null())
     }
 
     /// Whether the package should create and delete this tenant's database.

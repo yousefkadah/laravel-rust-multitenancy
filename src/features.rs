@@ -26,7 +26,9 @@ pub(crate) fn register(app: &mut Registrar, _config: &TenancyConfig) {
 /// # Errors
 ///
 /// Fails with a `404` when no tenant is active or the file doesn't exist.
-pub async fn serve_tenant_asset(request: Request) -> laravel::Result<laravel::storage::FileResponse> {
+pub async fn serve_tenant_asset(
+    request: Request,
+) -> laravel::Result<laravel::storage::FileResponse> {
     if crate::context::current().is_none() {
         return Err(TenancyError::TenantRequired.into());
     }
@@ -73,7 +75,9 @@ pub fn setting<T: serde::de::DeserializeOwned>(key: &str, default: T) -> T {
 #[must_use]
 pub fn url_on(request: &Request, domain: &str, path: &str) -> String {
     let origin = request.origin();
-    let scheme = origin.split_once("://").map_or("http", |(scheme, _)| scheme);
+    let scheme = origin
+        .split_once("://")
+        .map_or("http", |(scheme, _)| scheme);
     let port = origin
         .rsplit_once(':')
         .filter(|(_, port)| port.bytes().all(|byte| byte.is_ascii_digit()))
@@ -155,9 +159,12 @@ pub async fn consume_impersonation(token: &str) -> laravel::Result<Impersonation
     .select_one()
     .await?
     .ok_or(TenancyError::InvalidImpersonationToken)?;
-    db::query!(central, "DELETE FROM tenant_user_impersonation_tokens WHERE token = {token}")
-        .delete()
-        .await?;
+    db::query!(
+        central,
+        "DELETE FROM tenant_user_impersonation_tokens WHERE token = {token}"
+    )
+    .delete()
+    .await?;
 
     let created_at: Option<laravel::time::Timestamp> = row.try_get("created_at")?;
     let ttl = Duration::from_secs(tenancy.config().impersonation_ttl);

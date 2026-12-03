@@ -126,10 +126,13 @@ pub async fn create(
     tenancy: Inject<Tenancy>,
 ) -> laravel::Result<()> {
     let data: Map<String, Value> = match data {
-        Some(json) => serde_json::from_str(&json).map_err(|error| laravel::Error::msg(format!("--data: {error}")))?,
+        Some(json) => serde_json::from_str(&json)
+            .map_err(|error| laravel::Error::msg(format!("--data: {error}")))?,
         None => Map::new(),
     };
-    let mut new = id.map_or_else(NewTenant::new, NewTenant::with_id).data(data);
+    let mut new = id
+        .map_or_else(NewTenant::new, NewTenant::with_id)
+        .data(data);
     for domain in domains {
         new = new.domain(domain);
     }
@@ -173,17 +176,25 @@ pub async fn migrate(
     tenancy: Inject<Tenancy>,
 ) -> laravel::Result<u8> {
     let service: Tenancy = (*tenancy).clone();
-    each(console, &tenancy, &tenants, skip_failing, parallel, "Migrated", |tenant| {
-        let tenancy = service.clone();
-        async move {
-            let ran = if fresh {
-                tenancy.migrate_fresh(&tenant).await?
-            } else {
-                tenancy.migrate(&tenant).await?
-            };
-            Ok(format!("{ran} migration(s)"))
-        }
-    })
+    each(
+        console,
+        &tenancy,
+        &tenants,
+        skip_failing,
+        parallel,
+        "Migrated",
+        |tenant| {
+            let tenancy = service.clone();
+            async move {
+                let ran = if fresh {
+                    tenancy.migrate_fresh(&tenant).await?
+                } else {
+                    tenancy.migrate(&tenant).await?
+                };
+                Ok(format!("{ran} migration(s)"))
+            }
+        },
+    )
     .await
 }
 
@@ -203,10 +214,23 @@ pub async fn migrate_fresh(
     tenancy: Inject<Tenancy>,
 ) -> laravel::Result<u8> {
     let service: Tenancy = (*tenancy).clone();
-    each(console, &tenancy, &tenants, skip_failing, parallel, "Migrated", |tenant| {
-        let tenancy = service.clone();
-        async move { Ok(format!("{} migration(s)", tenancy.migrate_fresh(&tenant).await?)) }
-    })
+    each(
+        console,
+        &tenancy,
+        &tenants,
+        skip_failing,
+        parallel,
+        "Migrated",
+        |tenant| {
+            let tenancy = service.clone();
+            async move {
+                Ok(format!(
+                    "{} migration(s)",
+                    tenancy.migrate_fresh(&tenant).await?
+                ))
+            }
+        },
+    )
     .await
 }
 
@@ -246,13 +270,21 @@ pub async fn seed(
     tenancy: Inject<Tenancy>,
 ) -> laravel::Result<u8> {
     let service: Tenancy = (*tenancy).clone();
-    each(console, &tenancy, &tenants, skip_failing, parallel, "Seeded", |tenant| {
-        let tenancy = service.clone();
-        async move {
-            tenancy.seed(&tenant).await?;
-            Ok("done".to_owned())
-        }
-    })
+    each(
+        console,
+        &tenancy,
+        &tenants,
+        skip_failing,
+        parallel,
+        "Seeded",
+        |tenant| {
+            let tenancy = service.clone();
+            async move {
+                tenancy.seed(&tenant).await?;
+                Ok("done".to_owned())
+            }
+        },
+    )
     .await
 }
 
@@ -393,7 +425,9 @@ pub async fn domains(
             };
             console.table(
                 ["Domain", "Tenant"],
-                domains.into_iter().map(|domain| [domain.domain, domain.tenant_id]),
+                domains
+                    .into_iter()
+                    .map(|domain| [domain.domain, domain.tenant_id]),
             );
             Ok(0)
         }
@@ -420,7 +454,9 @@ pub async fn domains(
             }
         }
         other => {
-            console.error(format!("Unknown action `{other}`: use list, add or remove."));
+            console.error(format!(
+                "Unknown action `{other}`: use list, add or remove."
+            ));
             Ok(1)
         }
     }

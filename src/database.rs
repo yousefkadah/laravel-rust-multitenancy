@@ -89,14 +89,19 @@ impl TenantDatabase {
         let template_name = tenant
             .get_str(keys::DB_CONNECTION)
             .map(str::to_owned)
-            .or_else(|| (!config.db_template_connection.is_empty()).then(|| config.db_template_connection.clone()))
+            .or_else(|| {
+                (!config.db_template_connection.is_empty())
+                    .then(|| config.db_template_connection.clone())
+            })
             .unwrap_or_else(|| central.to_owned());
         let template = manager.configuration(&template_name)?;
         let driver = manager.connection(&template_name)?.driver();
 
         let isolation = match driver {
             Driver::Sqlite => Isolation::SqliteFile,
-            Driver::Postgres if config.postgres_mode.eq_ignore_ascii_case("schema") => Isolation::PostgresSchema,
+            Driver::Postgres if config.postgres_mode.eq_ignore_ascii_case("schema") => {
+                Isolation::PostgresSchema
+            }
             _ => Isolation::Database,
         };
 
@@ -162,7 +167,10 @@ impl TenantDatabase {
     /// Fails when the server can't be asked.
     pub async fn exists(&self) -> laravel::Result<bool> {
         match self.isolation {
-            Isolation::SqliteFile => Ok(self.path.as_ref().is_some_and(|path| absolute(path).exists())),
+            Isolation::SqliteFile => Ok(self
+                .path
+                .as_ref()
+                .is_some_and(|path| absolute(path).exists())),
             Isolation::Database => {
                 let admin = self.admin_connection()?;
                 let name = &self.name;
@@ -226,7 +234,9 @@ impl TenantDatabase {
             }
             Isolation::Database => {
                 let sql = match self.driver {
-                    Driver::Postgres => format!("CREATE DATABASE {}", quote(self.driver, &self.name)),
+                    Driver::Postgres => {
+                        format!("CREATE DATABASE {}", quote(self.driver, &self.name))
+                    }
                     _ => format!(
                         "CREATE DATABASE {} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
                         quote(self.driver, &self.name)
@@ -251,7 +261,11 @@ impl TenantDatabase {
         match self.isolation {
             Isolation::SqliteFile => {
                 let path = absolute(self.path.as_ref().expect("a SQLite tenant has a path"));
-                for file in [path.clone(), with_extra_extension(&path, "-wal"), with_extra_extension(&path, "-shm")] {
+                for file in [
+                    path.clone(),
+                    with_extra_extension(&path, "-wal"),
+                    with_extra_extension(&path, "-shm"),
+                ] {
                     match tokio::fs::remove_file(&file).await {
                         Ok(()) => {}
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -270,16 +284,23 @@ impl TenantDatabase {
                             .await
                             .is_err()
                         {
-                            self.admin_statement(format!("DROP DATABASE IF EXISTS {name}")).await?;
+                            self.admin_statement(format!("DROP DATABASE IF EXISTS {name}"))
+                                .await?;
                         }
                         Ok(())
                     }
-                    _ => self.admin_statement(format!("DROP DATABASE IF EXISTS {name}")).await,
+                    _ => {
+                        self.admin_statement(format!("DROP DATABASE IF EXISTS {name}"))
+                            .await
+                    }
                 }
             }
             Isolation::PostgresSchema => {
-                self.admin_statement(format!("DROP SCHEMA IF EXISTS {} CASCADE", quote(self.driver, &self.name)))
-                    .await
+                self.admin_statement(format!(
+                    "DROP SCHEMA IF EXISTS {} CASCADE",
+                    quote(self.driver, &self.name)
+                ))
+                .await
             }
         }
     }
@@ -328,7 +349,11 @@ pub struct ConnectionLease<'a> {
 
 impl Drop for ConnectionLease<'_> {
     fn drop(&mut self) {
-        let mut state = self.connections.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .connections
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = state.entries.get_mut(&self.name) {
             entry.active = entry.active.saturating_sub(1);
         }
@@ -340,7 +365,10 @@ impl TenantConnections {
     pub fn lease(&self, database: &TenantDatabase, limit: usize) -> ConnectionLease<'_> {
         let fingerprint = fingerprint(&database.config);
         let manager = db::manager();
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.tick += 1;
         let tick = state.tick;
 
@@ -383,7 +411,10 @@ impl TenantConnections {
 
     /// Forget and unregister a tenant's connection, such as after its database was dropped.
     pub fn forget(&self, connection: &str) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.entries.remove(connection);
         db::manager().remove_connection(connection);
     }
@@ -391,7 +422,11 @@ impl TenantConnections {
     /// How many tenant connections are registered.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entries.len()
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .len()
     }
 
     /// Whether no tenant connection is registered.
@@ -425,9 +460,9 @@ pub fn validate_identifier(name: &str, file: bool) -> Result<(), TenancyError> {
     let valid = !name.is_empty()
         && name.len() <= 63
         && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || (file && byte == b'.'));
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' || (file && byte == b'.')
+        });
     if valid {
         Ok(())
     } else {
@@ -480,7 +515,9 @@ fn with_credentials(source: &Source, tenant: &Tenant) -> laravel::Result<Source>
 }
 
 fn parse_url(url: &str) -> laravel::Result<url::Url> {
-    url::Url::parse(url).map_err(|error| laravel::Error::msg(format!("the template connection's URL is invalid: {error}")))
+    url::Url::parse(url).map_err(|error| {
+        laravel::Error::msg(format!("the template connection's URL is invalid: {error}"))
+    })
 }
 
 fn apply_credentials(url: &mut url::Url, tenant: &Tenant) -> laravel::Result<()> {
@@ -560,7 +597,9 @@ fn sqlite_directory(source: &Source, config: &TenancyConfig) -> laravel::Result<
     if path.is_empty() || path.contains(":memory:") {
         return Ok(PathBuf::from("database"));
     }
-    Ok(Path::new(path).parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf))
+    Ok(Path::new(path)
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf))
 }
 
 /// `path` resolved against the application's base path, as Laravel resolves SQLite URLs.
@@ -599,11 +638,15 @@ mod tests {
     #[test]
     fn urls_get_the_tenant_database_and_credentials() {
         let mut tenant = Tenant::new("acme");
-        let source = Source::Url("postgres://app:secret@db.internal:5432/central?sslmode=prefer".into());
+        let source =
+            Source::Url("postgres://app:secret@db.internal:5432/central?sslmode=prefer".into());
         let Source::Url(url) = with_database(&source, "tenantacme", &tenant).unwrap() else {
             panic!("expected a URL");
         };
-        assert_eq!(url, "postgres://app:secret@db.internal:5432/tenantacme?sslmode=prefer");
+        assert_eq!(
+            url,
+            "postgres://app:secret@db.internal:5432/tenantacme?sslmode=prefer"
+        );
 
         tenant
             .set(keys::DB_USERNAME, "acme_user")
@@ -612,13 +655,19 @@ mod tests {
         let Source::Url(url) = with_database(&source, "tenantacme", &tenant).unwrap() else {
             panic!("expected a URL");
         };
-        assert_eq!(url, "postgres://acme_user:p%40ss@acme-db.internal:6432/tenantacme?sslmode=prefer");
+        assert_eq!(
+            url,
+            "postgres://acme_user:p%40ss@acme-db.internal:6432/tenantacme?sslmode=prefer"
+        );
     }
 
     #[test]
     fn sqlite_tenants_live_next_to_the_central_database() {
         let config = TenancyConfig::default();
-        let dir = sqlite_directory(&Source::Url("sqlite://storage/app/database.sqlite?mode=rwc".into()), &config);
+        let dir = sqlite_directory(
+            &Source::Url("sqlite://storage/app/database.sqlite?mode=rwc".into()),
+            &config,
+        );
         assert_eq!(dir.unwrap(), PathBuf::from("storage/app"));
         let dir = sqlite_directory(&Source::Url("sqlite::memory:".into()), &config);
         assert_eq!(dir.unwrap(), PathBuf::from("database"));

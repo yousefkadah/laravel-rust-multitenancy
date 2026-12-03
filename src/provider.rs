@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
-use laravel_db::db::migrations::Migrations;
 use laravel::foundation::ServiceProvider;
+use laravel_db::db::migrations::Migrations;
 
 use crate::bootstrap::Bootstrapper;
 use crate::cache::{STORE, TenantCacheSettings, TenantStore};
@@ -42,7 +42,14 @@ impl std::fmt::Debug for TenancyServiceProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TenancyServiceProvider")
             .field("seeder", &self.seeder.is_some())
-            .field("bootstrappers", &self.bootstrappers.iter().map(|b| b.name()).collect::<Vec<_>>())
+            .field(
+                "bootstrappers",
+                &self
+                    .bootstrappers
+                    .iter()
+                    .map(|b| b.name())
+                    .collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -144,7 +151,8 @@ impl ServiceProvider for TenancyServiceProvider {
 
     fn register(&self, app: &mut Registrar) {
         app.discover(env!("CARGO_CRATE_NAME"));
-        app.migrations().add(laravel::db::migrations!("database/migrations"));
+        app.migrations()
+            .add(laravel::db::migrations!("database/migrations"));
 
         let provider = self.clone();
         app.singleton(move |app: Container| {
@@ -185,9 +193,14 @@ impl ServiceProvider for TenancyServiceProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         let config = app.config();
         let tenancy_config = config.section::<TenancyConfig>();
-        tenancy_config.identification().map_err(laravel::Error::msg)?;
+        tenancy_config
+            .identification()
+            .map_err(laravel::Error::msg)?;
         let tenancy = app.resolve::<Tenancy>().await?;
-        if !laravel::db::manager().connection_names().contains(&tenancy.central_connection().to_owned()) {
+        if !laravel::db::manager()
+            .connection_names()
+            .contains(&tenancy.central_connection().to_owned())
+        {
             return Err(laravel::Error::msg(format!(
                 "the central connection `{}` isn't defined: set TENANCY_CENTRAL_CONNECTION",
                 tenancy.central_connection()

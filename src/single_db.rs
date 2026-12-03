@@ -74,7 +74,10 @@ pub fn fill<M: BelongsToTenant>(draft: &mut Draft<M>) -> laravel::Result<()> {
         return Ok(());
     };
     match draft.get(M::tenant_column()) {
-        Some(existing) if existing != &id => Err(laravel::abort_with(403, "the model belongs to another tenant")),
+        Some(existing) if existing != &id => Err(laravel::abort_with(
+            403,
+            "the model belongs to another tenant",
+        )),
         _ => {
             draft.set(M::tenant_column(), id);
             Ok(())

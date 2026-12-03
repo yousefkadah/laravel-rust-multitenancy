@@ -66,7 +66,11 @@ impl Identification {
     pub const fn is_global(self) -> bool {
         matches!(
             self,
-            Self::Domain | Self::Subdomain | Self::DomainOrSubdomain | Self::RequestData | Self::Origin
+            Self::Domain
+                | Self::Subdomain
+                | Self::DomainOrSubdomain
+                | Self::RequestData
+                | Self::Origin
         )
     }
 }
@@ -241,7 +245,9 @@ impl TenancyConfig {
 /// `host` without a `:port`, keeping bracketed IPv6 addresses whole.
 pub(crate) fn strip_port(host: &str) -> &str {
     if host.starts_with('[') {
-        return host.split_once(']').map_or(host, |(ip, _)| &host[..=ip.len()]);
+        return host
+            .split_once(']')
+            .map_or(host, |(ip, _)| &host[..=ip.len()]);
     }
     host.split(':').next().unwrap_or(host)
 }
@@ -267,8 +273,14 @@ mod tests {
     #[test]
     fn subdomains_of_central_domains() {
         let config = config();
-        assert_eq!(config.subdomain_of_central("acme.example.com"), Some("acme".into()));
-        assert_eq!(config.subdomain_of_central("acme.localhost:8000"), Some("acme".into()));
+        assert_eq!(
+            config.subdomain_of_central("acme.example.com"),
+            Some("acme".into())
+        );
+        assert_eq!(
+            config.subdomain_of_central("acme.localhost:8000"),
+            Some("acme".into())
+        );
         assert_eq!(config.subdomain_of_central("a.b.example.com"), None);
         assert_eq!(config.subdomain_of_central("example.com"), None);
         assert_eq!(config.subdomain_of_central("acme.org"), None);
@@ -278,7 +290,10 @@ mod tests {
     fn defaults_match_the_shared_contract() {
         let config = TenancyConfig::default();
         assert_eq!(config.central_domains, ["localhost", "127.0.0.1"]);
-        assert_eq!(config.bootstrappers, ["database", "cache", "filesystem", "queue"]);
+        assert_eq!(
+            config.bootstrappers,
+            ["database", "cache", "filesystem", "queue"]
+        );
         assert_eq!(config.db_prefix, "tenant");
         assert_eq!(config.cache_prefix_for("acme"), "tenant_acme_");
         assert_eq!(config.filesystem_suffix_for("acme"), "tenantacme");
@@ -290,7 +305,10 @@ mod tests {
     #[test]
     fn identification_modes_parse() {
         assert_eq!(Identification::parse("path"), Ok(Identification::Path));
-        assert_eq!(Identification::parse("Domain-Or-Subdomain"), Ok(Identification::DomainOrSubdomain));
+        assert_eq!(
+            Identification::parse("Domain-Or-Subdomain"),
+            Ok(Identification::DomainOrSubdomain)
+        );
         assert!(Identification::parse("nope").is_err());
     }
 }

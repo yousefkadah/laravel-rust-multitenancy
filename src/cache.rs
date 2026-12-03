@@ -45,7 +45,9 @@ pub struct TenantStore {
 
 impl fmt::Debug for TenantStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TenantStore").field("inner", &self.inner).finish()
+        f.debug_struct("TenantStore")
+            .field("inner", &self.inner)
+            .finish()
     }
 }
 
@@ -56,14 +58,18 @@ pub fn prefix() -> Option<String> {
     let tenant = crate::context::current()?;
     let config = laravel::config();
     let config = config.get::<TenancyConfig>()?;
-    config.bootstraps("cache").then(|| config.cache_prefix_for(&tenant.id))
+    config
+        .bootstraps("cache")
+        .then(|| config.cache_prefix_for(&tenant.id))
 }
 
 impl TenantStore {
     /// Wrap the store named `inner`.
     #[must_use]
     pub fn new(inner: impl Into<String>) -> Self {
-        Self { inner: inner.into() }
+        Self {
+            inner: inner.into(),
+        }
     }
 
     fn store(&self) -> laravel::Result<Repository> {
@@ -84,7 +90,8 @@ impl TenantStore {
 
 /// Decode a value the outer repository encoded, so the inner repository stores the same JSON.
 fn decode(value: &str) -> laravel::Result<Value> {
-    serde_json::from_str(value).map_err(|error| laravel::Error::msg(format!("a cached value isn't JSON: {error}")))
+    serde_json::from_str(value)
+        .map_err(|error| laravel::Error::msg(format!("a cached value isn't JSON: {error}")))
 }
 
 fn encode(value: Option<Value>) -> laravel::Result<Option<String>> {
@@ -105,11 +112,15 @@ impl Store for TenantStore {
     }
 
     async fn put(&self, key: &str, value: String, duration: Duration) -> laravel::Result<()> {
-        self.store()?.put(&Self::key(key), decode(&value)?, ttl(duration)).await
+        self.store()?
+            .put(&Self::key(key), decode(&value)?, ttl(duration))
+            .await
     }
 
     async fn add(&self, key: &str, value: String, duration: Duration) -> laravel::Result<bool> {
-        self.store()?.add(&Self::key(key), decode(&value)?, ttl(duration)).await
+        self.store()?
+            .add(&Self::key(key), decode(&value)?, ttl(duration))
+            .await
     }
 
     async fn increment(&self, key: &str, by: i64) -> laravel::Result<Option<i64>> {
@@ -122,13 +133,23 @@ impl Store for TenantStore {
 
     async fn flush(&self) -> laravel::Result<()> {
         if let Some(prefix) = prefix() {
-            tracing::warn!(prefix, "Flushing the cache inside a tenant empties the whole store");
+            tracing::warn!(
+                prefix,
+                "Flushing the cache inside a tenant empties the whole store"
+            );
         }
         self.store()?.flush().await
     }
 
-    async fn increment_or_add(&self, key: &str, by: i64, duration: Duration) -> laravel::Result<i64> {
-        self.store()?.increment_or_add(&Self::key(key), by, ttl(duration)).await
+    async fn increment_or_add(
+        &self,
+        key: &str,
+        by: i64,
+        duration: Duration,
+    ) -> laravel::Result<i64> {
+        self.store()?
+            .increment_or_add(&Self::key(key), by, ttl(duration))
+            .await
     }
 
     async fn touch(&self, key: &str, duration: Duration) -> laravel::Result<bool> {
@@ -180,8 +201,15 @@ impl Store for TenantStore {
         result
     }
 
-    async fn acquire_lock(&self, name: &str, owner: &str, duration: Duration) -> laravel::Result<bool> {
-        self.store()?.add(&Self::lock_key(name), owner, ttl(duration)).await
+    async fn acquire_lock(
+        &self,
+        name: &str,
+        owner: &str,
+        duration: Duration,
+    ) -> laravel::Result<bool> {
+        self.store()?
+            .add(&Self::lock_key(name), owner, ttl(duration))
+            .await
     }
 
     async fn release_lock(&self, name: &str, owner: &str) -> laravel::Result<bool> {
@@ -194,10 +222,18 @@ impl Store for TenantStore {
     }
 
     async fn force_release_lock(&self, name: &str) -> laravel::Result<()> {
-        self.store()?.forget(&Self::lock_key(name)).await.map(|_| ())
+        self.store()?
+            .forget(&Self::lock_key(name))
+            .await
+            .map(|_| ())
     }
 
-    async fn refresh_lock(&self, name: &str, owner: &str, duration: Duration) -> laravel::Result<bool> {
+    async fn refresh_lock(
+        &self,
+        name: &str,
+        owner: &str,
+        duration: Duration,
+    ) -> laravel::Result<bool> {
         let store = self.store()?;
         let key = Self::lock_key(name);
         if store.get::<String>(&key).await?.as_deref() == Some(owner) {
@@ -223,7 +259,9 @@ pub(crate) fn wrap_default(config: &mut laravel::config::Config) {
     }
     config.cache.stores.insert(
         STORE.to_owned(),
-        StoreConfig::custom(STORE).settings(TenantCacheSettings { inner }).into(),
+        StoreConfig::custom(STORE)
+            .settings(TenantCacheSettings { inner })
+            .into(),
     );
     STORE.clone_into(&mut config.cache.default);
 }

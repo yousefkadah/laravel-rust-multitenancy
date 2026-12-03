@@ -1,0 +1,165 @@
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+
+use laravel::db;
+use laravel::foundation::ApplicationBuilder;
+use laravel::prelude::*;
+use laravel::queue::{IntoMiddleware, Queueable, job};
+use laravel::testing::prelude::*;
+use tenancy::TenancyServiceProvider;
+
+/// A fresh directory for one test's databases and files.
+pub fn directory() -> PathBuf {
+    tempfile::tempdir().expect("a temporary directory").keep()
+}
+
+/// A test application whose central database and tenant databases live in `dir`.
+pub fn configure_in(dir: &Path) -> ApplicationBuilder {
+    let central = format!("sqlite://{}/central.sqlite?mode=rwc", dir.display());
+    let tenants = dir.display().to_string();
+    Application::configure()
+        .for_testing(dir)
+        .with_envs([
+            ("DATABASE_URL", central.as_str()),
+            ("TENANCY_SQLITE_DIRECTORY", tenants.as_str()),
+            ("TENANCY_CENTRAL_DOMAINS", "localhost,127.0.0.1"),
+        ])
+        .with_providers(|providers| {
+            providers.add(
+                TenancyServiceProvider::new()
+                    .tenant_migrations(laravel::db::migrations!("tests/migrations/tenant"))
+                    .tenant_seeder(seed_notes),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+}
+
+pub fn configure() -> ApplicationBuilder {
+    configure_in(&directory())
+}
+
+pub fn create() -> Application {
+    configure().create()
+}
+
+/// Run the central migrations.
+pub async fn migrate(app: &Application) {
+    app.command("migrate --force").await.assert_successful();
+}
+
+/// Create tenants through the console, as an operator would.
+pub async fn create_tenant(app: &Application, id: &str, domain: &str) {
+    app.command(&format!("tenants:create {id} --domain={domain}"))
+        .await
+        .assert_successful();
+}
+
+pub async fn seed_notes() -> laravel::Result<()> {
+    let body = "seeded";
+    db::query!("INSERT INTO notes (body) VALUES ({body})")
+        .insert()
+        .await?;
+    Ok(())
+}
+
+pub fn routes(route: &mut Router) {
+    tenancy::routes::central(route, |route| {
+        route.get("/", async || "central home");
+        route.get("/central-only", async || "central only");
+    });
+
+    tenancy::routes::tenant(route, |route| {
+        route.get("/", async || {
+            format!("tenant {}", tenancy::current_id().unwrap_or_default())
+        });
+        route.get("/notes", list_notes);
+        route.get("/notes/add/{body}", add_note);
+        route.get("/notes/queue/{body}", queue_note);
+        route.get("/cache/put/{value}", cache_put);
+        route.get("/cache/get", cache_get);
+        route.get("/files/put/{name}", file_put);
+        route.get("/central-count", central_count);
+    });
+
+    tenancy::routes::universal(route, |route| {
+        route.get("/whoami", async || {
+            tenancy::current_id().unwrap_or_else(|| "central".to_owned())
+        });
+    });
+}
+
+pub async fn list_notes() -> laravel::Result<String> {
+    let rows = db::query!("SELECT body FROM notes ORDER BY id")
+        .select_as::<String>()
+        .await?;
+    Ok(format!("notes: [{}]", rows.join(",")))
+}
+
+pub async fn add_note(Params(body): Params<String>) -> laravel::Result<String> {
+    db::query!("INSERT INTO notes (body) VALUES ({body})")
+        .insert()
+        .await?;
+    Ok("added".to_owned())
+}
+
+pub async fn queue_note(Params(body): Params<String>) -> laravel::Result<String> {
+    AddNote { body }.dispatch().await?;
+    Ok("queued".to_owned())
+}
+
+pub async fn cache_put(Params(value): Params<String>) -> laravel::Result<String> {
+    laravel::cache::put("greeting", &value, std::time::Duration::from_secs(60)).await?;
+    Ok("cached".to_owned())
+}
+
+pub async fn cache_get() -> laravel::Result<String> {
+    let value: Option<String> = laravel::cache::get("greeting").await?;
+    Ok(format!(
+        "cache: {}",
+        value.unwrap_or_else(|| "none".to_owned())
+    ))
+}
+
+pub async fn file_put(Params(name): Params<String>) -> laravel::Result<String> {
+    tenancy::storage::put(&name, "tenant file").await?;
+    Ok("stored".to_owned())
+}
+
+pub async fn central_count() -> laravel::Result<String> {
+    let count = tenancy::central(async {
+        db::query!("SELECT COUNT(*) FROM tenants")
+            .scalar::<i64>()
+            .await
+    })
+    .await??
+    .unwrap_or(0);
+    Ok(format!("tenants: {count}"))
+}
+
+/// A queued job that writes to whichever database its tenant has.
+#[derive(Queueable)]
+pub struct AddNote {
+    pub body: String,
+}
+
+#[job]
+impl AddNote {
+    fn middleware(&self) -> impl IntoMiddleware {
+        tenancy::queue::tenant_aware
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        let body = format!(
+            "{} (queued in {})",
+            self.body,
+            tenancy::current_id().unwrap_or_default()
+        );
+        db::query!("INSERT INTO notes (body) VALUES ({body})")
+            .insert()
+            .await?;
+        Ok(())
+    }
+}

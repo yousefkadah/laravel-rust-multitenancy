@@ -22,7 +22,9 @@
 use laravel::routing::Router;
 
 use crate::config::{Identification, TenancyConfig};
-use crate::identification::{CentralDomainsOnly, InitializeTenancyByPath, PreventAccessFromCentralDomains};
+use crate::identification::{
+    CentralDomainsOnly, InitializeTenancyByPath, PreventAccessFromCentralDomains,
+};
 
 /// The central domains and identification mode, read from the running application when there is
 /// one, and from the environment otherwise.
@@ -32,14 +34,21 @@ fn settings() -> (Vec<String>, Identification, String) {
     {
         return (
             config.central_domains.clone(),
-            config.identification().unwrap_or(Identification::DomainOrSubdomain),
+            config
+                .identification()
+                .unwrap_or(Identification::DomainOrSubdomain),
             config.path_parameter.clone(),
         );
     }
-    let domains = std::env::var("TENANCY_CENTRAL_DOMAINS")
-        .map_or_else(|_| vec!["localhost".to_owned(), "127.0.0.1".to_owned()], |value| {
-            value.split(',').map(|domain| domain.trim().to_owned()).collect()
-        });
+    let domains = std::env::var("TENANCY_CENTRAL_DOMAINS").map_or_else(
+        |_| vec!["localhost".to_owned(), "127.0.0.1".to_owned()],
+        |value| {
+            value
+                .split(',')
+                .map(|domain| domain.trim().to_owned())
+                .collect()
+        },
+    );
     let mode = std::env::var("TENANCY_IDENTIFICATION")
         .ok()
         .and_then(|value| Identification::parse(&value).ok())
@@ -56,10 +65,20 @@ fn settings() -> (Vec<String>, Identification, String) {
 /// isn't bound to a domain.
 pub fn central(route: &mut Router, routes: impl FnOnce(&mut Router)) {
     let (domains, mode, _) = settings();
-    let domain = domains.iter().map(|domain| domain.trim()).find(|domain| !domain.is_empty());
+    let domain = domains
+        .iter()
+        .map(|domain| domain.trim())
+        .find(|domain| !domain.is_empty());
     match domain {
-        Some(domain) if mode != Identification::Path && mode != Identification::RequestData && is_host(domain) => {
-            route.domain(domain).middleware(CentralDomainsOnly).group(routes);
+        Some(domain)
+            if mode != Identification::Path
+                && mode != Identification::RequestData
+                && is_host(domain) =>
+        {
+            route
+                .domain(domain)
+                .middleware(CentralDomainsOnly)
+                .group(routes);
         }
         _ => route.middleware(CentralDomainsOnly).group(routes),
     }
@@ -67,7 +86,10 @@ pub fn central(route: &mut Router, routes: impl FnOnce(&mut Router)) {
 
 /// Routes of the central application on one specific central domain, such as `admin.example.com`.
 pub fn central_on(route: &mut Router, domain: &str, routes: impl FnOnce(&mut Router)) {
-    route.domain(domain).middleware(CentralDomainsOnly).group(routes);
+    route
+        .domain(domain)
+        .middleware(CentralDomainsOnly)
+        .group(routes);
 }
 
 /// Routes of the tenant application. Everything inside runs as the request's tenant.
@@ -79,7 +101,9 @@ pub fn tenant(route: &mut Router, routes: impl FnOnce(&mut Router)) {
     if mode == Identification::Path {
         return tenant_path_named(route, &parameter, routes);
     }
-    route.middleware(PreventAccessFromCentralDomains).group(routes);
+    route
+        .middleware(PreventAccessFromCentralDomains)
+        .group(routes);
 }
 
 /// Routes of the tenant application under `/{tenant}/...`, identified by the path. Handlers that
@@ -104,7 +128,10 @@ pub fn universal(route: &mut Router, routes: impl FnOnce(&mut Router)) {
 }
 
 fn is_host(domain: &str) -> bool {
-    domain
-        .split('.')
-        .all(|label| !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
 }
