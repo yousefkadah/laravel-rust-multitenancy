@@ -720,8 +720,10 @@ impl Tenancy {
             None
         };
 
+        // Box the tenant's code before wrapping it, so its (possibly large) future is moved to
+        // the heap once instead of being copied through each wrapper on the stack.
         let inner_tenant = Arc::clone(&tenant);
-        let body = async move {
+        let body = Box::pin(async move {
             if events {
                 event::dispatch(TenancyInitialized {
                     tenant: (*inner_tenant).clone(),
@@ -738,11 +740,8 @@ impl Tenancy {
                 laravel::report(error);
             }
             Ok::<_, laravel::Error>(output)
-        };
-        let body = Box::pin(with_connection(
-            applied.connection,
-            instrumented(applied.span, body),
-        ));
+        });
+        let body = with_connection(applied.connection, instrumented(applied.span, body));
         let output = context::scope(Some(Arc::clone(&tenant)), body).await;
 
         revert(&booted, &tenant).await;
