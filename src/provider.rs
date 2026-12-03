@@ -17,6 +17,7 @@ use crate::identification::{
     IdentificationStrategy, IdentifyTenant, NotFound, Resolver, ResolverRegistry,
     TenantNotFoundHandler,
 };
+use crate::lifecycle::{LifecycleJob, Pipeline};
 use crate::tenancy::{Parts, SeederFn, Tenancy};
 use crate::tenant::{DatabaseTenantRepository, IdGenerator, TenantRepository, UuidV7Generator};
 
@@ -50,6 +51,8 @@ pub struct TenancyServiceProvider {
     database_managers: Vec<(DatabaseDriver, Arc<dyn DatabaseManager>)>,
     resolvers: ResolverRegistry,
     not_found: Arc<dyn TenantNotFoundHandler>,
+    create_pipeline: Pipeline,
+    delete_pipeline: Pipeline,
 }
 
 impl Default for TenancyServiceProvider {
@@ -63,6 +66,8 @@ impl Default for TenancyServiceProvider {
             database_managers: Vec::new(),
             resolvers: ResolverRegistry::with_defaults(),
             not_found: Arc::new(NotFound),
+            create_pipeline: Pipeline::create(),
+            delete_pipeline: Pipeline::delete(),
         }
     }
 }
@@ -150,6 +155,22 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// Add `job` to the end of the create pipeline, after the tenant's database is created,
+    /// migrated and seeded.
+    #[must_use]
+    pub fn on_create(mut self, job: impl LifecycleJob) -> Self {
+        self.create_pipeline.push(job);
+        self
+    }
+
+    /// Add `job` to the end of the delete pipeline, after the tenant's database is dropped and
+    /// its domains deleted, before its row is.
+    #[must_use]
+    pub fn on_delete(mut self, job: impl LifecycleJob) -> Self {
+        self.delete_pipeline.push(job);
+        self
+    }
+
     /// Add a [`Bootstrapper`] of your own.
     #[must_use]
     pub fn bootstrapper(mut self, bootstrapper: impl Bootstrapper) -> Self {
@@ -204,6 +225,8 @@ impl ServiceProvider for TenancyServiceProvider {
                     databases,
                     resolvers,
                     not_found: Arc::clone(&provider.not_found),
+                    create_pipeline: provider.create_pipeline.clone(),
+                    delete_pipeline: provider.delete_pipeline.clone(),
                     repository: (provider.repository)(&central),
                     ids: Arc::clone(&provider.ids),
                     config: tenancy,

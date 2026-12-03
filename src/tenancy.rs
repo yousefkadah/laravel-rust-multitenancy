@@ -1,6 +1,5 @@
 //! The tenancy service: find, create and delete tenants, and run code as one.
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use laravel::db;
 use laravel::event;
-use laravel_db::db::migrations::{Migrations, Migrator};
+use laravel_db::db::migrations::Migrations;
 use serde_json::{Map, Value, json};
 
 use crate::bootstrappers::{Bootstrapper, BootstrapperRegistry, TenantScope};
@@ -16,14 +15,13 @@ use crate::config::TenancyConfig;
 use crate::database::{DatabaseManagerRegistry, TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
 use crate::events::{
-    CreatingDatabase, DatabaseCreated, DatabaseDeleted, DatabaseMigrated, DatabaseSeeded,
-    DeletingDatabase, DomainCreated, DomainDeleted, EndingTenancy, InitializingTenancy,
-    MigratingDatabase, PendingTenantCreated, PendingTenantPulled, SeedingDatabase, TenancyEnded,
-    TenancyInitialized, TenantCreated, TenantCreating, TenantDeleted, TenantDeleting,
-    TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantUpdated,
+    DomainCreated, DomainDeleted, EndingTenancy, InitializingTenancy, PendingTenantCreated,
+    PendingTenantPulled, TenancyEnded, TenancyInitialized, TenantCreated, TenantCreating,
+    TenantDeleted, TenantDeleting, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+    TenantUpdated,
 };
 use crate::identification::{ResolverRegistry, TenantNotFoundHandler};
-use crate::lifecycle::{ExecutionMode, LifecycleStep};
+use crate::lifecycle::{ExecutionMode, Pipeline};
 use crate::tenant::context;
 use crate::tenant::{
     Domain, IdGenerator, Tenant, TenantRepository, keys, normalize_domain, now, validate_domain,
@@ -62,6 +60,8 @@ struct Inner {
     databases: DatabaseManagerRegistry,
     connections: TenantConnections,
     resolvers: ResolverRegistry,
+    create_pipeline: Pipeline,
+    delete_pipeline: Pipeline,
     not_found: Arc<dyn TenantNotFoundHandler>,
     migrations: Migrations,
     seeder: Option<SeederFn>,
@@ -160,6 +160,8 @@ pub(crate) struct Parts {
     pub ids: Arc<dyn IdGenerator>,
     pub databases: DatabaseManagerRegistry,
     pub resolvers: ResolverRegistry,
+    pub create_pipeline: Pipeline,
+    pub delete_pipeline: Pipeline,
     pub not_found: Arc<dyn TenantNotFoundHandler>,
     pub migrations: Migrations,
     pub seeder: Option<SeederFn>,
@@ -179,6 +181,8 @@ impl Tenancy {
                 databases: parts.databases,
                 connections: TenantConnections::default(),
                 resolvers: parts.resolvers,
+                create_pipeline: parts.create_pipeline,
+                delete_pipeline: parts.delete_pipeline,
                 not_found: parts.not_found,
                 migrations: parts.migrations,
                 seeder: parts.seeder,
@@ -549,58 +553,26 @@ impl Tenancy {
         )
     }
 
-    /// Run the create pipeline for a stored tenant: create its database, migrate it and seed it,
-    /// each step as configured. [`create`](Self::create) calls this.
+    /// Run the create [`Pipeline`] for a stored tenant: create its database, migrate it and
+    /// seed it, each step as configured, then the application's own jobs.
+    /// [`create`](Self::create) calls this.
     ///
     /// # Errors
     ///
     /// Fails when a step fails.
     pub async fn set_up(&self, tenant: &Tenant) -> laravel::Result<()> {
-        let config = &self.inner.config;
-        if config.runs(LifecycleStep::CreateDatabase) && tenant.manages_database() {
-            let database = self.database(tenant)?;
-            event::dispatch(CreatingDatabase {
-                tenant: tenant.clone(),
-            })
-            .await?;
-            if !database.exists().await? {
-                database.create().await?;
-            }
-            event::dispatch(DatabaseCreated {
-                tenant: tenant.clone(),
-            })
-            .await?;
-        }
-        if config.runs(LifecycleStep::MigrateDatabase) {
-            self.migrate(tenant).await?;
-        }
-        if config.runs(LifecycleStep::SeedDatabase) {
-            self.seed(tenant).await?;
-        }
-        Ok(())
+        self.inner.create_pipeline.run(self, tenant).await
     }
 
-    /// Run the delete pipeline's database step: drop the tenant's database, unless
-    /// `TENANCY_DELETE_DATABASE=false` or the tenant manages its own.
+    /// Run the delete [`Pipeline`]: drop the tenant's database (unless
+    /// `TENANCY_DELETE_DATABASE=false` or the tenant manages its own) and delete its domains.
+    /// [`delete`](Self::delete) calls this before deleting the tenant's row.
     ///
     /// # Errors
     ///
-    /// Fails when the database can't be dropped.
+    /// Fails when a step fails.
     pub async fn tear_down(&self, tenant: &Tenant) -> laravel::Result<()> {
-        let database = self.database(tenant)?;
-        self.inner.connections.forget(&database.connection);
-        if self.inner.config.runs(LifecycleStep::DeleteDatabase) && tenant.manages_database() {
-            event::dispatch(DeletingDatabase {
-                tenant: tenant.clone(),
-            })
-            .await?;
-            database.delete().await?;
-            event::dispatch(DatabaseDeleted {
-                tenant: tenant.clone(),
-            })
-            .await?;
-        }
-        Ok(())
+        self.inner.delete_pipeline.run(self, tenant).await
     }
 
     /// Run the tenant migrations that haven't run on the tenant's database. Returns how many ran.
@@ -609,26 +581,7 @@ impl Tenancy {
     ///
     /// Fails when a migration fails.
     pub async fn migrate(&self, tenant: &Tenant) -> laravel::Result<usize> {
-        event::dispatch(MigratingDatabase {
-            tenant: tenant.clone(),
-        })
-        .await?;
-        let ran = self
-            .run_quietly(tenant, async {
-                let migrator = Migrator {
-                    connection: db::default_connection()?,
-                    migrations: &self.inner.migrations,
-                };
-                migrator
-                    .migrate(|name| tracing::debug!(migration = name, "Migrating the tenant"))
-                    .await
-            })
-            .await??;
-        event::dispatch(DatabaseMigrated {
-            tenant: tenant.clone(),
-        })
-        .await?;
-        Ok(ran)
+        crate::lifecycle::migrate_database::migrate(self, tenant).await
     }
 
     /// Drop every table in the tenant's database, then run every tenant migration.
@@ -637,12 +590,7 @@ impl Tenancy {
     ///
     /// Fails when dropping or a migration fails.
     pub async fn migrate_fresh(&self, tenant: &Tenant) -> laravel::Result<usize> {
-        self.run_quietly(tenant, async {
-            let connection = db::default_connection()?;
-            laravel_db::db::migrations::database::drop_all(&connection).await
-        })
-        .await??;
-        self.migrate(tenant).await
+        crate::lifecycle::migrate_database::migrate_fresh(self, tenant).await
     }
 
     /// Run the tenant seeder on the tenant's database.
@@ -651,26 +599,12 @@ impl Tenancy {
     ///
     /// Fails when no tenant seeder is registered, or the seeder fails.
     pub async fn seed(&self, tenant: &Tenant) -> laravel::Result<()> {
-        let Some(seeder) = self.inner.seeder.clone() else {
-            return Err(laravel::Error::msg(
-                "no tenant seeder is registered: call `tenant_seeder` on the TenancyServiceProvider",
-            ));
-        };
-        event::dispatch(SeedingDatabase {
-            tenant: tenant.clone(),
-        })
-        .await?;
-        self.run(tenant, async move {
-            laravel_db::db::seeders::run(seeder(), BTreeSet::new(), None)
-                .await
-                .map(|_| ())
-        })
-        .await??;
-        event::dispatch(DatabaseSeeded {
-            tenant: tenant.clone(),
-        })
-        .await?;
-        Ok(())
+        crate::lifecycle::seed_database::seed(self, tenant).await
+    }
+
+    /// The tenant seeder, if one is registered.
+    pub(crate) fn seeder(&self) -> Option<SeederFn> {
+        self.inner.seeder.clone()
     }
 
     // ---------------------------------------------------------------- running code as a tenant
@@ -709,7 +643,7 @@ impl Tenancy {
 
     /// Run `future` as the tenant without dispatching the initialization events, for the package's
     /// own maintenance work.
-    async fn run_quietly<F: Future>(
+    pub(crate) async fn run_quietly<F: Future>(
         &self,
         tenant: &Tenant,
         future: F,
