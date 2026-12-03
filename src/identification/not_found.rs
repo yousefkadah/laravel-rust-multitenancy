@@ -15,11 +15,14 @@ use crate::error::TenancyError;
 /// a closure works too:
 ///
 /// ```no_run
-/// use laravel::http::{IntoResponse, Redirect};
+/// use laravel::http::{IntoResponse, Redirect, Request};
+/// use tenancy::TenancyError;
 ///
-/// tenancy::TenancyServiceProvider::new().on_tenant_not_found(|_error, _request| async {
-///     Ok(Redirect::to("https://example.com/?unknown-workspace").into_response())
-/// });
+/// tenancy::TenancyServiceProvider::new().on_tenant_not_found(
+///     |_error: TenancyError, _request: Request| async {
+///         Ok(Redirect::to("https://example.com/?unknown-workspace").into_response())
+///     },
+/// );
 /// ```
 pub trait TenantNotFoundHandler: Send + Sync + 'static {
     /// The response for `request`.

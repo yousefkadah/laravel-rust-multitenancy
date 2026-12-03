@@ -5,7 +5,7 @@
 //! ```shell
 //! TENANCY_TEST_POSTGRES_URL=postgres://postgres:secret@127.0.0.1:5432/postgres \
 //! TENANCY_TEST_MYSQL_URL=mysql://root:secret@127.0.0.1:3306/mysql \
-//! cargo test --features sqlite,postgres,mysql --test drivers
+//! cargo test --features sqlite,postgres,mysql --test integration_postgres_mysql
 //! ```
 
 #![cfg(any(feature = "postgres", feature = "mysql"))]

@@ -21,12 +21,28 @@ pub fn configure_in(dir: &Path) -> ApplicationBuilder {
 
 /// A test application with routes of its own.
 pub fn configure_with(dir: &Path, routes: fn(&mut Router)) -> ApplicationBuilder {
-    let central = format!("sqlite://{}/central.sqlite?mode=rwc", dir.display());
-    configure_on(dir, &central, routes)
+    configure_on(dir, &central_url(dir), routes)
 }
 
 /// A test application whose central database is `central`, a database URL.
 pub fn configure_on(dir: &Path, central: &str, routes: fn(&mut Router)) -> ApplicationBuilder {
+    configure_custom(dir, central, routes, |provider| provider)
+}
+
+/// The test provider: tenant migrations from `tests/migrations/tenant` and the notes seeder.
+pub fn provider() -> TenancyServiceProvider {
+    TenancyServiceProvider::new()
+        .tenant_migrations(laravel::db::migrations!("tests/migrations/tenant"))
+        .tenant_seeder(seed_notes)
+}
+
+/// A test application whose provider `customize` changes, such as to add a resolver.
+pub fn configure_custom(
+    dir: &Path,
+    central: &str,
+    routes: fn(&mut Router),
+    customize: fn(TenancyServiceProvider) -> TenancyServiceProvider,
+) -> ApplicationBuilder {
     let tenants = dir.display().to_string();
     Application::configure()
         .for_testing(dir)
@@ -35,16 +51,25 @@ pub fn configure_on(dir: &Path, central: &str, routes: fn(&mut Router)) -> Appli
             ("TENANCY_SQLITE_DIRECTORY", tenants.as_str()),
             ("TENANCY_CENTRAL_DOMAINS", "localhost,127.0.0.1"),
         ])
-        .with_providers(|providers| {
-            providers.add(
-                TenancyServiceProvider::new()
-                    .tenant_migrations(laravel::db::migrations!("tests/migrations/tenant"))
-                    .tenant_seeder(seed_notes),
-            );
+        .with_providers(move |providers| {
+            providers.add(customize(provider()));
         })
         .with_routing(move |routing, _| {
             routing.web(routes);
         })
+}
+
+/// The central SQLite database URL for `dir`.
+pub fn central_url(dir: &Path) -> String {
+    format!("sqlite://{}/central.sqlite?mode=rwc", dir.display())
+}
+
+/// A test application in a fresh directory whose provider `customize` changes.
+pub fn configure_with_provider(
+    customize: fn(TenancyServiceProvider) -> TenancyServiceProvider,
+) -> ApplicationBuilder {
+    let dir = directory();
+    configure_custom(&dir, &central_url(&dir), routes, customize)
 }
 
 pub fn configure() -> ApplicationBuilder {

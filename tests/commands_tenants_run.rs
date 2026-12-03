@@ -1,4 +1,4 @@
-//! The child process `tenants:run` starts runs entirely as its tenant. This file is its own test
+//! `tenants:run`: the child process it starts runs entirely as its tenant. This file is its own test
 //! binary, because the process-wide tenant can be set only once.
 
 mod common;

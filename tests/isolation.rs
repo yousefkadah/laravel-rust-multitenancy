@@ -2,6 +2,12 @@
 
 mod common;
 
+use std::sync::Mutex;
+
+use futures_util::future::BoxFuture;
+use tenancy::Tenant;
+use tenancy::bootstrappers::{Bootstrapper, TenantScope, redis, url};
+
 use laravel::testing::prelude::*;
 
 #[laravel::test(app = common::create)]
@@ -220,5 +226,88 @@ async fn locks_and_rate_limits_are_per_tenant(app: Application) -> laravel::Resu
         (true, true),
         "another tenant has its own locks and limits"
     );
+    Ok(())
+}
+
+static RECORDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Records when it runs, and which connection the `database` bootstrapper chose before it.
+struct Recorder;
+
+impl Bootstrapper for Recorder {
+    fn name(&self) -> &'static str {
+        "recorder"
+    }
+
+    fn bootstrap<'a>(&'a self, scope: &'a mut TenantScope) -> BoxFuture<'a, laravel::Result<()>> {
+        let line = format!(
+            "bootstrap {} on {}",
+            scope.tenant().id,
+            scope.connection().unwrap_or("none")
+        );
+        RECORDED.lock().unwrap().push(line);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn revert<'a>(&'a self, tenant: &'a Tenant) -> BoxFuture<'a, laravel::Result<()>> {
+        RECORDED
+            .lock()
+            .unwrap()
+            .push(format!("revert {}", tenant.id));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn recorder_app() -> Application {
+    common::configure_with_provider(|provider| provider.bootstrapper(Recorder)).create()
+}
+
+#[laravel::test(app = recorder_app)]
+async fn custom_bootstrappers_run_after_the_built_in_ones(app: Application) {
+    common::migrate(&app).await;
+    common::create_tenant(&app, "acme", "acme.localhost").await;
+    RECORDED.lock().unwrap().clear();
+
+    app.get("http://acme.localhost/")
+        .await
+        .assert_see("tenant acme");
+    assert_eq!(
+        *RECORDED.lock().unwrap(),
+        ["bootstrap acme on tenant:acme", "revert acme"]
+    );
+}
+
+fn every_bootstrapper_app() -> Application {
+    common::configure()
+        .with_envs([
+            (
+                "TENANCY_BOOTSTRAPPERS",
+                "database,cache,filesystem,queue,redis,log,url",
+            ),
+            ("APP_URL", "http://localhost:8000"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = every_bootstrapper_app)]
+async fn redis_keys_and_urls_follow_the_tenant(app: Application) -> laravel::Result<()> {
+    common::migrate(&app).await;
+    common::create_tenant(&app, "acme", "acme.localhost").await;
+    let tenancy = tenancy::tenancy().await?;
+
+    assert_eq!(redis::key("leaderboard"), "leaderboard");
+    assert_eq!(
+        url::to("/invoices").await?,
+        "http://localhost:8000/invoices"
+    );
+    let (key, link) = tenancy
+        .run_by_id("acme", async {
+            (redis::key("leaderboard"), url::to("/invoices").await)
+        })
+        .await?;
+    assert_eq!(key, "tenant_acme_leaderboard");
+    assert_eq!(link?, "http://acme.localhost:8000/invoices");
+
+    app.get("http://acme.localhost/notes").await.assert_ok();
     Ok(())
 }

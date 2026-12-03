@@ -23,15 +23,12 @@ pub async fn list(
     for tenant in tenants {
         let domains = tenancy.domains(&tenant.id).await?;
         let domains: Vec<String> = domains.into_iter().map(|domain| domain.domain).collect();
-        let state = if tenant.is_pending() {
-            "pending"
-        } else if tenant.is_down() {
-            "down"
-        } else {
-            "up"
-        };
-        rows.push([tenant.id.clone(), domains.join(", "), state.to_owned()]);
+        rows.push([
+            tenant.id.clone(),
+            domains.join(", "),
+            tenant.status().to_string(),
+        ]);
     }
-    console.table(["ID", "Domains", "State"], rows);
+    console.table(["ID", "Domains", "Status"], rows);
     Ok(())
 }
