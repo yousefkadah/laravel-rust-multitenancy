@@ -35,6 +35,10 @@ use futures_util::future::BoxFuture;
 
 use crate::tenant::Tenant;
 
+mod kind;
+
+pub use kind::BootstrapperKind;
+
 /// The built-in bootstrapper names, in the order they run.
 pub const BUILT_IN: [&str; 4] = ["database", "cache", "filesystem", "queue"];
 

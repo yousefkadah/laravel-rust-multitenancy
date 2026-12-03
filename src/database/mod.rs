@@ -21,6 +21,12 @@ use std::sync::Mutex;
 use laravel::config::database::{ConnectionConfig, Source};
 use laravel::db::{self, AnyConnection, Driver, sqlx::AssertSqlSafe};
 
+mod driver;
+mod postgres;
+
+pub use driver::DatabaseDriver;
+pub use postgres::PostgresMode;
+
 use crate::config::TenancyConfig;
 use crate::error::TenancyError;
 use crate::tenant::{Tenant, keys};
@@ -99,7 +105,7 @@ impl TenantDatabase {
 
         let isolation = match driver {
             Driver::Sqlite => Isolation::SqliteFile,
-            Driver::Postgres if config.postgres_mode.eq_ignore_ascii_case("schema") => {
+            Driver::Postgres if config.postgres_mode()? == PostgresMode::Schema => {
                 Isolation::PostgresSchema
             }
             _ => Isolation::Database,
@@ -116,7 +122,7 @@ impl TenantDatabase {
                 format!("{}{}{}", config.db_prefix, tenant.id, suffix)
             }
         };
-        validate_identifier(&name, isolation == Isolation::SqliteFile)?;
+        validate_database_name(&name, isolation == Isolation::SqliteFile)?;
 
         let mut admin = template.clone();
         admin.read = None;
@@ -454,9 +460,9 @@ fn fingerprint(config: &ConnectionConfig) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`TenancyError::InvalidIdentifier`] for anything but ASCII letters, digits, `_` and
+/// Returns [`TenancyError::InvalidDatabaseName`] for anything but ASCII letters, digits, `_` and
 /// `-` (and `.` in file names), or for names longer than 63 bytes.
-pub fn validate_identifier(name: &str, file: bool) -> Result<(), TenancyError> {
+pub fn validate_database_name(name: &str, file: bool) -> Result<(), TenancyError> {
     let valid = !name.is_empty()
         && name.len() <= 63
         && !name.starts_with('.')
@@ -466,7 +472,7 @@ pub fn validate_identifier(name: &str, file: bool) -> Result<(), TenancyError> {
     if valid {
         Ok(())
     } else {
-        Err(TenancyError::InvalidIdentifier(name.to_owned()))
+        Err(TenancyError::InvalidDatabaseName(name.to_owned()))
     }
 }
 
@@ -488,14 +494,23 @@ fn with_database(source: &Source, name: &str, tenant: &Tenant) -> laravel::Resul
             Ok(Source::Url(parsed.to_string()))
         }
         #[cfg(feature = "postgres")]
-        Source::Postgres(options) => Ok(Source::Postgres(typed::postgres(options.clone().database(name), tenant))),
+        Source::Postgres(options) => Ok(Source::Postgres(typed::postgres(
+            options.clone().database(name),
+            tenant,
+        ))),
         #[cfg(feature = "mysql")]
-        Source::MySql(options) => Ok(Source::MySql(typed::mysql(options.clone().database(name), tenant))),
+        Source::MySql(options) => Ok(Source::MySql(typed::mysql(
+            options.clone().database(name),
+            tenant,
+        ))),
         #[cfg(feature = "mysql")]
-        Source::MariaDb(options) => Ok(Source::MariaDb(typed::mysql(options.clone().database(name), tenant))),
-        _ => Err(TenancyError::Unsupported(
-            "tenant databases need the template connection to be configured with a URL, or the package's \
-             `postgres`/`mysql` feature for typed options"
+        Source::MariaDb(options) => Ok(Source::MariaDb(typed::mysql(
+            options.clone().database(name),
+            tenant,
+        ))),
+        _ => Err(TenancyError::UnsupportedDriver(
+            "the template connection must be configured with a URL, or the package's \
+             `postgres`/`mysql` feature enabled for typed options"
                 .into(),
         )
         .into()),
@@ -625,14 +640,14 @@ mod tests {
 
     #[test]
     fn identifiers_are_checked() {
-        assert!(validate_identifier("tenantacme", false).is_ok());
-        assert!(validate_identifier("tenant-acme_1", false).is_ok());
-        assert!(validate_identifier("tenantacme.sqlite", true).is_ok());
-        assert!(validate_identifier("tenantacme.sqlite", false).is_err());
-        assert!(validate_identifier("a\"; DROP DATABASE x; --", false).is_err());
-        assert!(validate_identifier("../etc", true).is_err());
-        assert!(validate_identifier(".hidden", true).is_err());
-        assert!(validate_identifier(&"x".repeat(64), false).is_err());
+        assert!(validate_database_name("tenantacme", false).is_ok());
+        assert!(validate_database_name("tenant-acme_1", false).is_ok());
+        assert!(validate_database_name("tenantacme.sqlite", true).is_ok());
+        assert!(validate_database_name("tenantacme.sqlite", false).is_err());
+        assert!(validate_database_name("a\"; DROP DATABASE x; --", false).is_err());
+        assert!(validate_database_name("../etc", true).is_err());
+        assert!(validate_database_name(".hidden", true).is_err());
+        assert!(validate_database_name(&"x".repeat(64), false).is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel_db::db::migrations::Migrations;
 
-use crate::bootstrap::Bootstrapper;
+use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
 use crate::cache::{STORE, TenantCacheSettings, TenantStore};
 use crate::config::TenancyConfig;
 use crate::identification::{IdentifyTenant, ScopeSessions};
@@ -182,7 +182,7 @@ impl ServiceProvider for TenancyServiceProvider {
         let tenancy = config.section::<TenancyConfig>().clone();
         let central = central_name(&tenancy, config);
         pin_infrastructure(config, &central);
-        if tenancy.bootstraps("cache") && tenancy.cache_wrap_default {
+        if tenancy.bootstraps(BootstrapperKind::Cache) && tenancy.cache_wrap_default {
             crate::cache::wrap_default(config);
         }
     }
@@ -219,7 +219,7 @@ impl ServiceProvider for TenancyServiceProvider {
         });
 
         let config = app.config().section::<TenancyConfig>().clone();
-        if let Ok(mode) = config.identification()
+        if let Ok(Some(mode)) = config.identification()
             && mode.is_global()
         {
             app.middleware().append(IdentifyTenant::new(mode));
@@ -233,9 +233,7 @@ impl ServiceProvider for TenancyServiceProvider {
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
         let config = app.config();
         let tenancy_config = config.section::<TenancyConfig>();
-        tenancy_config
-            .identification()
-            .map_err(laravel::Error::msg)?;
+        tenancy_config.validate()?;
         let tenancy = app.resolve::<Tenancy>().await?;
         if !laravel::db::manager()
             .connection_names()
@@ -250,7 +248,7 @@ impl ServiceProvider for TenancyServiceProvider {
         let id = tenancy_config.run_tenant.trim();
         if !id.is_empty() {
             let tenant = tenancy.find_or_fail(id).await?;
-            if tenancy_config.bootstraps("database") {
+            if tenancy_config.bootstraps(BootstrapperKind::Database) {
                 let database = tenancy.database(&tenant)?;
                 let manager = laravel::db::manager();
                 manager.add_connection(database.connection.clone(), database.config.clone());

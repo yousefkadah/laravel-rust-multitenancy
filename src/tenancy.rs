@@ -11,7 +11,7 @@ use laravel::event;
 use laravel_db::db::migrations::{Migrations, Migrator};
 use serde_json::{Map, Value, json};
 
-use crate::bootstrap::Bootstrapper;
+use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
 use crate::config::TenancyConfig;
 use crate::database::{TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
@@ -22,6 +22,7 @@ use crate::events::{
     TenancyInitialized, TenantCreated, TenantCreating, TenantDeleted, TenantDeleting,
     TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantUpdated,
 };
+use crate::lifecycle::{ExecutionMode, LifecycleStep};
 use crate::support::TtlCache;
 use crate::tenant::context;
 use crate::tenant::{
@@ -365,7 +366,7 @@ impl Tenancy {
     ///
     /// # Errors
     ///
-    /// Fails with [`TenancyError::InvalidId`], [`TenancyError::TenantExists`] or
+    /// Fails with [`TenancyError::InvalidTenantId`], [`TenancyError::TenantAlreadyExists`] or
     /// [`TenancyError::DomainTaken`], or when a database step fails.
     pub async fn create(&self, new: NewTenant) -> laravel::Result<Tenant> {
         if new.id.is_none()
@@ -377,7 +378,7 @@ impl Tenancy {
 
         let tenant = self.store(new.id, new.data, &new.domains).await?;
 
-        if self.inner.config.queue_lifecycle {
+        if self.inner.config.lifecycle_mode() == ExecutionMode::Queued {
             crate::queue::dispatch_set_up(&tenant).await?;
             return Ok(tenant);
         }
@@ -409,7 +410,7 @@ impl Tenancy {
             validate_domain(domain)?;
         }
         if self.find(&id).await?.is_some() {
-            return Err(TenancyError::TenantExists(id).into());
+            return Err(TenancyError::TenantAlreadyExists(id).into());
         }
         for domain in &domains {
             if self.inner.repository.find_domain(domain).await?.is_some() {
@@ -547,7 +548,7 @@ impl Tenancy {
     /// Fails when a step fails.
     pub async fn set_up(&self, tenant: &Tenant) -> laravel::Result<()> {
         let config = &self.inner.config;
-        if config.create_database && tenant.manages_database() {
+        if config.runs(LifecycleStep::CreateDatabase) && tenant.manages_database() {
             let database = self.database(tenant)?;
             event::dispatch(CreatingDatabase {
                 tenant: tenant.clone(),
@@ -561,10 +562,10 @@ impl Tenancy {
             })
             .await?;
         }
-        if config.migrate_database {
+        if config.runs(LifecycleStep::MigrateDatabase) {
             self.migrate(tenant).await?;
         }
-        if config.seed_database {
+        if config.runs(LifecycleStep::SeedDatabase) {
             self.seed(tenant).await?;
         }
         Ok(())
@@ -579,7 +580,7 @@ impl Tenancy {
     pub async fn tear_down(&self, tenant: &Tenant) -> laravel::Result<()> {
         let database = self.database(tenant)?;
         self.inner.connections.forget(&database.connection);
-        if self.inner.config.delete_database && tenant.manages_database() {
+        if self.inner.config.runs(LifecycleStep::DeleteDatabase) && tenant.manages_database() {
             event::dispatch(DeletingDatabase {
                 tenant: tenant.clone(),
             })
@@ -772,7 +773,7 @@ impl Tenancy {
             .await?;
         }
 
-        let database = if config.bootstraps("database") {
+        let database = if config.bootstraps(BootstrapperKind::Database) {
             Some(self.database(&tenant)?)
         } else {
             None
@@ -784,7 +785,7 @@ impl Tenancy {
         });
 
         let previous = if set_context {
-            context::set_context_values(Some(&tenant), config.bootstraps("queue"))
+            context::set_context_values(Some(&tenant), config.bootstraps(BootstrapperKind::Queue))
         } else {
             None
         };

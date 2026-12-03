@@ -16,16 +16,19 @@
 //! | `origin` | the host of the `Origin` header | there's no `Origin`, or it's central |
 //!
 //! A request that names a tenant that doesn't exist gets a `404`
-//! ([`TenancyError::CouldNotIdentify`]).
+//! ([`TenancyError::TenantCouldNotBeIdentified`]).
 
 use std::sync::Arc;
 
 use laravel::http::{Middleware, Next, Request, Response};
 
-use crate::config::Identification;
 use crate::error::TenancyError;
 use crate::tenancy::Tenancy;
 use crate::tenant::{Tenant, keys};
+
+mod strategy;
+
+pub use strategy::IdentificationStrategy;
 
 /// The cookie that lets someone through a tenant's maintenance mode.
 pub const BYPASS_COOKIE: &str = "tenancy_bypass";
@@ -36,49 +39,47 @@ pub const BYPASS_COOKIE: &str = "tenancy_bypass";
 ///
 /// # Errors
 ///
-/// Fails with [`TenancyError::CouldNotIdentify`] when the request names a tenant that doesn't
+/// Fails with [`TenancyError::TenantCouldNotBeIdentified`] when the request names a tenant that doesn't
 /// exist, and when the central database can't be read.
 pub async fn identify(
     tenancy: &Tenancy,
-    mode: Identification,
+    mode: IdentificationStrategy,
     request: &Request,
 ) -> laravel::Result<Option<Tenant>> {
     let config = tenancy.config();
     let found = match mode {
-        Identification::Domain => {
+        IdentificationStrategy::Domain => {
             let host = request.host();
             if config.is_central_domain(&host) {
                 return Ok(None);
             }
-            tenancy
-                .find_by_domain(&host)
-                .await?
-                .ok_or(TenancyError::CouldNotIdentify {
-                    by: "domain",
+            tenancy.find_by_domain(&host).await?.ok_or(
+                TenancyError::TenantCouldNotBeIdentified {
+                    by: IdentificationStrategy::Domain,
                     value: host,
-                })?
+                },
+            )?
         }
-        Identification::Subdomain => {
+        IdentificationStrategy::Subdomain => {
             let host = request.host();
             if config.is_central_domain(&host) {
                 return Ok(None);
             }
             let Some(label) = config.subdomain_of_central(&host) else {
-                return Err(TenancyError::CouldNotIdentify {
-                    by: "subdomain",
+                return Err(TenancyError::TenantCouldNotBeIdentified {
+                    by: IdentificationStrategy::Subdomain,
                     value: host,
                 }
                 .into());
             };
-            tenancy
-                .find_by_domain(&label)
-                .await?
-                .ok_or(TenancyError::CouldNotIdentify {
-                    by: "subdomain",
+            tenancy.find_by_domain(&label).await?.ok_or(
+                TenancyError::TenantCouldNotBeIdentified {
+                    by: IdentificationStrategy::Subdomain,
                     value: host,
-                })?
+                },
+            )?
         }
-        Identification::DomainOrSubdomain => {
+        IdentificationStrategy::DomainOrSubdomain => {
             let host = request.host();
             if config.is_central_domain(&host) {
                 return Ok(None);
@@ -90,24 +91,24 @@ pub async fn identify(
                 },
                 None => tenancy.find_by_domain(&host).await?,
             };
-            found.ok_or(TenancyError::CouldNotIdentify {
-                by: "domain",
+            found.ok_or(TenancyError::TenantCouldNotBeIdentified {
+                by: IdentificationStrategy::Domain,
                 value: host,
             })?
         }
-        Identification::RequestData => {
+        IdentificationStrategy::RequestData => {
             let Some(id) = request_data(request, &config.header, &config.query_parameter) else {
                 return Ok(None);
             };
             tenancy
                 .find_cached(&id)
                 .await?
-                .ok_or(TenancyError::CouldNotIdentify {
-                    by: "request data",
+                .ok_or(TenancyError::TenantCouldNotBeIdentified {
+                    by: IdentificationStrategy::RequestData,
                     value: id,
                 })?
         }
-        Identification::Origin => {
+        IdentificationStrategy::Origin => {
             let Some(host) = request
                 .header("origin")
                 .and_then(|origin| url::Url::parse(origin).ok())
@@ -118,32 +119,30 @@ pub async fn identify(
             if config.is_central_domain(&host) {
                 return Ok(None);
             }
-            tenancy
-                .find_by_domain(&host)
-                .await?
-                .ok_or(TenancyError::CouldNotIdentify {
-                    by: "origin",
+            tenancy.find_by_domain(&host).await?.ok_or(
+                TenancyError::TenantCouldNotBeIdentified {
+                    by: IdentificationStrategy::Origin,
                     value: host,
-                })?
+                },
+            )?
         }
-        Identification::Path => {
+        IdentificationStrategy::Path => {
             let Some(id) = request.route(&config.path_parameter).map(str::to_owned) else {
                 return Ok(None);
             };
             tenancy
                 .find_cached(&id)
                 .await?
-                .ok_or(TenancyError::CouldNotIdentify {
-                    by: "path",
+                .ok_or(TenancyError::TenantCouldNotBeIdentified {
+                    by: IdentificationStrategy::Path,
                     value: id,
                 })?
         }
-        Identification::Manual => return Ok(None),
     };
 
     if found.is_pending() {
-        return Err(TenancyError::CouldNotIdentify {
-            by: "id",
+        return Err(TenancyError::TenantCouldNotBeIdentified {
+            by: mode,
             value: found.id,
         }
         .into());
@@ -223,13 +222,13 @@ async fn initialize(
 /// and runs the request as it. The provider registers it; you don't.
 #[derive(Debug, Clone, Copy)]
 pub struct IdentifyTenant {
-    mode: Identification,
+    mode: IdentificationStrategy,
 }
 
 impl IdentifyTenant {
     /// Identify requests with `mode`.
     #[must_use]
-    pub const fn new(mode: Identification) -> Self {
+    pub const fn new(mode: IdentificationStrategy) -> Self {
         Self { mode }
     }
 }
@@ -247,7 +246,7 @@ impl Middleware for IdentifyTenant {
 /// Route middleware that identifies the tenant with one mode, and requires one. Skipped when a
 /// tenant is already active, such as one the global middleware identified.
 async fn initialize_by(
-    mode: Identification,
+    mode: IdentificationStrategy,
     request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
@@ -257,7 +256,7 @@ async fn initialize_by(
     let tenancy = crate::tenancy().await?;
     match identify(&tenancy, mode, &request).await? {
         Some(tenant) => initialize(&tenancy, tenant, request, next).await,
-        None => Err(TenancyError::TenantRequired.into()),
+        None => Err(TenancyError::CentralDomainAccess.into()),
     }
 }
 
@@ -277,19 +276,19 @@ macro_rules! initializers {
 
 initializers! {
     /// Identify the tenant by the request's full host, such as `acme.com`.
-    InitializeTenancyByDomain => Identification::Domain,
+    InitializeTenancyByDomain => IdentificationStrategy::Domain,
     /// Identify the tenant by the subdomain of a central domain, such as `acme` in
     /// `acme.example.com`.
-    InitializeTenancyBySubdomain => Identification::Subdomain,
+    InitializeTenancyBySubdomain => IdentificationStrategy::Subdomain,
     /// Identify the tenant by a subdomain of a central domain, or else by the full host.
-    InitializeTenancyByDomainOrSubdomain => Identification::DomainOrSubdomain,
+    InitializeTenancyByDomainOrSubdomain => IdentificationStrategy::DomainOrSubdomain,
     /// Identify the tenant by the `{tenant}` route parameter. [`routes::tenant_path`](crate::routes::tenant_path)
     /// attaches it for you.
-    InitializeTenancyByPath => Identification::Path,
+    InitializeTenancyByPath => IdentificationStrategy::Path,
     /// Identify the tenant by the `X-Tenant` header or the `?tenant=` query parameter.
-    InitializeTenancyByRequestData => Identification::RequestData,
+    InitializeTenancyByRequestData => IdentificationStrategy::RequestData,
     /// Identify the tenant by the host of the `Origin` header, for SPAs calling an API.
-    InitializeTenancyByOriginHeader => Identification::Origin,
+    InitializeTenancyByOriginHeader => IdentificationStrategy::Origin,
 }
 
 /// Route middleware that answers `404` unless a tenant is active. [`routes::tenant`](crate::routes::tenant)
@@ -300,7 +299,7 @@ pub struct PreventAccessFromCentralDomains;
 impl Middleware for PreventAccessFromCentralDomains {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         if crate::tenant::context::current().is_none() {
-            return Err(TenancyError::TenantRequired.into());
+            return Err(TenancyError::CentralDomainAccess.into());
         }
         Ok(next.run(request).await)
     }
@@ -317,11 +316,11 @@ pub struct CentralDomainsOnly;
 impl Middleware for CentralDomainsOnly {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         if let Some(tenant) = crate::tenant::context::current() {
-            return Err(TenancyError::CentralOnly(tenant.id.clone()).into());
+            return Err(TenancyError::TenantDomainAccess(tenant.id.clone()).into());
         }
         let tenancy = crate::tenancy().await?;
         if !tenancy.config().is_central_domain(&request.host()) {
-            return Err(TenancyError::CentralOnly(request.host()).into());
+            return Err(TenancyError::TenantDomainAccess(request.host()).into());
         }
         Ok(next.run(request).await)
     }
@@ -338,8 +337,8 @@ impl Middleware for PreventAccessFromUnwantedDomains {
         let host = request.host();
         if crate::tenant::context::current().is_none() && !tenancy.config().is_central_domain(&host)
         {
-            return Err(TenancyError::CouldNotIdentify {
-                by: "domain",
+            return Err(TenancyError::TenantCouldNotBeIdentified {
+                by: IdentificationStrategy::Domain,
                 value: host,
             }
             .into());

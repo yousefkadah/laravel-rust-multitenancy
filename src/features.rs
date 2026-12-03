@@ -30,7 +30,7 @@ pub async fn serve_tenant_asset(
     request: Request,
 ) -> laravel::Result<laravel::storage::FileResponse> {
     if crate::tenant::context::current().is_none() {
-        return Err(TenancyError::TenantRequired.into());
+        return Err(TenancyError::NotInitialized.into());
     }
     let path = request.route("path").unwrap_or_default().to_owned();
     let disk = crate::storage::disk("public")?;
@@ -148,7 +148,7 @@ pub async fn impersonate(
 /// is for another tenant, or is older than `TENANCY_IMPERSONATION_TTL` seconds.
 pub async fn consume_impersonation(token: &str) -> laravel::Result<Impersonation> {
     let tenancy = crate::tenancy().await?;
-    let current = crate::tenant::context::current_id().ok_or(TenancyError::TenantRequired)?;
+    let current = crate::tenant::context::current_id().ok_or(TenancyError::NotInitialized)?;
     let central = db::connection(tenancy.central_connection())?;
     let row = db::query!(
         central,

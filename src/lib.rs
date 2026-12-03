@@ -20,7 +20,7 @@
 //!
 //! See the [guide](https://yousefkadah.github.io/laravel-rust-multitenancy/) for everything else.
 
-pub mod bootstrap;
+pub mod bootstrappers;
 pub mod cache;
 pub mod commands;
 pub mod config;
@@ -29,6 +29,7 @@ pub mod error;
 pub mod events;
 pub mod features;
 pub mod identification;
+pub mod lifecycle;
 pub mod provider;
 pub mod queue;
 pub mod routes;
@@ -39,13 +40,16 @@ pub mod tenancy;
 pub mod tenant;
 pub mod testing;
 
-pub use crate::bootstrap::Bootstrapper;
-pub use crate::config::{Identification, TenancyConfig};
+pub use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
+pub use crate::config::TenancyConfig;
+pub use crate::database::{DatabaseDriver, PostgresMode};
 pub use crate::error::TenancyError;
+pub use crate::identification::IdentificationStrategy;
+pub use crate::lifecycle::{ExecutionMode, LifecycleStep};
 pub use crate::provider::TenancyServiceProvider;
 pub use crate::tenancy::{DownOptions, NewTenant, Tenancy};
 pub use crate::tenant::context::{current, current_id, initialized};
-pub use crate::tenant::{Domain, Tenant};
+pub use crate::tenant::{Domain, Tenant, TenantStatus};
 
 /// The [`Tenancy`] service of the running application.
 ///

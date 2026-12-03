@@ -21,22 +21,21 @@
 
 use laravel::routing::Router;
 
-use crate::config::{Identification, TenancyConfig};
+use crate::config::TenancyConfig;
 use crate::identification::{
-    CentralDomainsOnly, InitializeTenancyByPath, PreventAccessFromCentralDomains,
+    CentralDomainsOnly, IdentificationStrategy, InitializeTenancyByPath,
+    PreventAccessFromCentralDomains,
 };
 
 /// The central domains and identification mode, read from the running application when there is
 /// one, and from the environment otherwise.
-fn settings() -> (Vec<String>, Identification, String) {
+fn settings() -> (Vec<String>, Option<IdentificationStrategy>, String) {
     if laravel::context::Context::current().is_some()
         && let Some(config) = laravel::config().get::<TenancyConfig>()
     {
         return (
             config.central_domains.clone(),
-            config
-                .identification()
-                .unwrap_or(Identification::DomainOrSubdomain),
+            config.identification().unwrap_or_default(),
             config.path_parameter.clone(),
         );
     }
@@ -49,10 +48,12 @@ fn settings() -> (Vec<String>, Identification, String) {
                 .collect()
         },
     );
-    let mode = std::env::var("TENANCY_IDENTIFICATION")
-        .ok()
-        .and_then(|value| Identification::parse(&value).ok())
-        .unwrap_or(Identification::DomainOrSubdomain);
+    let mode = TenancyConfig {
+        identification: std::env::var("TENANCY_IDENTIFICATION").unwrap_or_default(),
+        ..TenancyConfig::default()
+    }
+    .identification()
+    .unwrap_or_default();
     let parameter = std::env::var("TENANCY_PATH_PARAMETER").unwrap_or_else(|_| "tenant".to_owned());
     (domains, mode, parameter)
 }
@@ -71,9 +72,10 @@ pub fn central(route: &mut Router, routes: impl FnOnce(&mut Router)) {
         .find(|domain| !domain.is_empty());
     match domain {
         Some(domain)
-            if mode != Identification::Path
-                && mode != Identification::RequestData
-                && is_host(domain) =>
+            if !matches!(
+                mode,
+                Some(IdentificationStrategy::Path | IdentificationStrategy::RequestData)
+            ) && is_host(domain) =>
         {
             route
                 .domain(domain)
@@ -98,7 +100,7 @@ pub fn central_on(route: &mut Router, domain: &str, routes: impl FnOnce(&mut Rou
 /// tenant from it, as [`tenant_path`] does.
 pub fn tenant(route: &mut Router, routes: impl FnOnce(&mut Router)) {
     let (_, mode, parameter) = settings();
-    if mode == Identification::Path {
+    if mode == Some(IdentificationStrategy::Path) {
         return tenant_path_named(route, &parameter, routes);
     }
     route

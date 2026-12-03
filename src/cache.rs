@@ -26,6 +26,7 @@ use std::time::Duration;
 use laravel::cache::{Repository, Store};
 use serde_json::Value;
 
+use crate::bootstrappers::BootstrapperKind;
 use crate::config::TenancyConfig;
 
 /// The name of the wrapping store and its driver.
@@ -59,7 +60,7 @@ pub fn prefix() -> Option<String> {
     let config = laravel::config();
     let config = config.get::<TenancyConfig>()?;
     config
-        .bootstraps("cache")
+        .bootstraps(BootstrapperKind::Cache)
         .then(|| config.cache_prefix_for(&tenant.id))
 }
 

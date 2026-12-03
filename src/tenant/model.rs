@@ -180,7 +180,7 @@ impl Tenant {
 ///
 /// # Errors
 ///
-/// Returns [`TenancyError::InvalidId`] otherwise.
+/// Returns [`TenancyError::InvalidTenantId`] otherwise.
 pub fn validate_id(id: &str) -> Result<(), TenancyError> {
     let valid = !id.is_empty()
         && id.len() <= 48
@@ -190,7 +190,7 @@ pub fn validate_id(id: &str) -> Result<(), TenancyError> {
     if valid {
         Ok(())
     } else {
-        Err(TenancyError::InvalidId(id.to_owned()))
+        Err(TenancyError::InvalidTenantId(id.to_owned()))
     }
 }
 

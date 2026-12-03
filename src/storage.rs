@@ -25,6 +25,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use laravel::config::filesystems::{DiskConfig, LocalDisk};
 use laravel::storage::{self, Disk};
 
+use crate::bootstrappers::BootstrapperKind;
 use crate::config::TenancyConfig;
 
 /// Built tenant disks by disk name, tenant and root.
@@ -48,7 +49,7 @@ pub fn disk(name: &str) -> laravel::Result<Disk> {
     let Some(config) = app.get::<TenancyConfig>() else {
         return storage::disk(name);
     };
-    if !config.bootstraps("filesystem")
+    if !config.bootstraps(BootstrapperKind::Filesystem)
         || !config
             .filesystem_disks
             .iter()

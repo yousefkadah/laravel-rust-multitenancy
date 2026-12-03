@@ -15,67 +15,12 @@
 
 use laravel::config::Section;
 
+use crate::bootstrappers::BootstrapperKind;
+use crate::database::PostgresMode;
+use crate::error::TenancyError;
+use crate::identification::IdentificationStrategy;
+use crate::lifecycle::{ExecutionMode, LifecycleStep};
 use crate::support::strip_port;
-
-/// How a request finds its tenant.
-///
-/// The domain-based modes and request data run as a *global* middleware, before the session
-/// starts, so sessions, authentication and everything after them already run inside the tenant.
-/// Path identification needs the matched route, so it runs as route middleware inside
-/// [`routes::tenant`](crate::routes::tenant).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Identification {
-    /// A full hostname registered in the `domains` table, such as `acme.com`.
-    Domain,
-    /// The first label of a subdomain of a central domain, such as `acme` in `acme.example.com`.
-    Subdomain,
-    /// A registered domain, or else a subdomain of a central domain. The default.
-    DomainOrSubdomain,
-    /// The `{tenant}` route parameter of a [`routes::tenant`](crate::routes::tenant) group.
-    Path,
-    /// The `X-Tenant` header (or `TENANCY_HEADER`), then the `?tenant=` query parameter.
-    RequestData,
-    /// The host of the request's `Origin` header, matched like `Domain`. For SPAs calling an API.
-    Origin,
-    /// No automatic identification. Attach the `InitializeTenancyBy*` middleware yourself.
-    Manual,
-}
-
-impl Identification {
-    /// Parse a `TENANCY_IDENTIFICATION` value.
-    ///
-    /// # Errors
-    ///
-    /// Returns the list of valid values when `value` isn't one of them.
-    pub fn parse(value: &str) -> Result<Self, String> {
-        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "domain" => Ok(Self::Domain),
-            "subdomain" => Ok(Self::Subdomain),
-            "" | "domain_or_subdomain" => Ok(Self::DomainOrSubdomain),
-            "path" => Ok(Self::Path),
-            "request_data" | "header" => Ok(Self::RequestData),
-            "origin" => Ok(Self::Origin),
-            "manual" | "none" => Ok(Self::Manual),
-            other => Err(format!(
-                "TENANCY_IDENTIFICATION `{other}` isn't one of domain, subdomain, domain_or_subdomain, path, \
-                 request_data, origin, manual"
-            )),
-        }
-    }
-
-    /// Whether this mode runs as global middleware rather than route middleware.
-    #[must_use]
-    pub const fn is_global(self) -> bool {
-        matches!(
-            self,
-            Self::Domain
-                | Self::Subdomain
-                | Self::DomainOrSubdomain
-                | Self::RequestData
-                | Self::Origin
-        )
-    }
-}
 
 /// The package's settings, read from `TENANCY_*` environment variables.
 ///
@@ -88,7 +33,7 @@ pub struct TenancyConfig {
     pub central_domains: Vec<String>,
 
     /// Bootstrappers that run when a tenant is initialized: `database`, `cache`, `filesystem`,
-    /// `queue`, `log`.
+    /// `queue`, `session`, `redis`, `log`, `url`. See [`BootstrapperKind`].
     #[env("TENANCY_BOOTSTRAPPERS", separator = ",", default = vec!["database".to_owned(), "cache".to_owned(), "filesystem".to_owned(), "queue".to_owned()])]
     pub bootstrappers: Vec<String>,
 
@@ -106,7 +51,7 @@ pub struct TenancyConfig {
     pub db_template_connection: String,
 
     /// `database` (one PostgreSQL database per tenant) or `schema` (one schema per tenant inside
-    /// the central database).
+    /// the central database). See [`PostgresMode`].
     #[env("TENANCY_POSTGRES_MODE", default = "database")]
     pub postgres_mode: String,
 
@@ -155,8 +100,8 @@ pub struct TenancyConfig {
     pub queue_lifecycle: bool,
 
     // ---- Rust-specific extensions (not part of the shared contract) ----
-    /// How requests identify their tenant: `domain_or_subdomain` (default), `domain`, `subdomain`,
-    /// `path`, `request_data`, `origin` or `manual`.
+    /// How requests identify their tenant: an [`IdentificationStrategy`] (`domain_or_subdomain`
+    /// by default), or `manual` to attach the `InitializeTenancyBy*` middleware yourself.
     #[env("TENANCY_IDENTIFICATION", default = "domain_or_subdomain")]
     pub identification: String,
 
@@ -198,21 +143,97 @@ pub struct TenancyConfig {
 }
 
 impl TenancyConfig {
-    /// The parsed identification mode.
+    /// Check every setting that must be one of a set of values. The provider calls this at
+    /// startup, so a typo stops the application with a clear error.
     ///
     /// # Errors
     ///
-    /// Fails when `TENANCY_IDENTIFICATION` isn't a known mode.
-    pub fn identification(&self) -> Result<Identification, String> {
-        Identification::parse(&self.identification)
+    /// Returns the first invalid setting.
+    pub fn validate(&self) -> Result<(), TenancyError> {
+        self.identification()?;
+        self.bootstrapper_kinds()?;
+        self.postgres_mode()?;
+        Ok(())
     }
 
-    /// Whether the named bootstrapper is enabled.
-    #[must_use]
-    pub fn bootstraps(&self, name: &str) -> bool {
-        self.bootstrappers
+    /// The identification strategy, or `None` for `manual`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `TENANCY_IDENTIFICATION` isn't a strategy or `manual`.
+    pub fn identification(&self) -> Result<Option<IdentificationStrategy>, TenancyError> {
+        match self.identification.trim().to_ascii_lowercase().as_str() {
+            "" => Ok(Some(IdentificationStrategy::default())),
+            "manual" | "none" => Ok(None),
+            value => value
+                .parse()
+                .map(Some)
+                .map_err(|error: TenancyError| error.for_setting("TENANCY_IDENTIFICATION")),
+        }
+    }
+
+    /// The enabled bootstrappers, in the order they run, without duplicates.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `TENANCY_BOOTSTRAPPERS` names an unknown bootstrapper.
+    pub fn bootstrapper_kinds(&self) -> Result<Vec<BootstrapperKind>, TenancyError> {
+        let mut kinds = Vec::new();
+        for name in self
+            .bootstrappers
             .iter()
-            .any(|enabled| enabled.trim().eq_ignore_ascii_case(name))
+            .filter(|name| !name.trim().is_empty())
+        {
+            let kind: BootstrapperKind = name
+                .parse()
+                .map_err(|error: TenancyError| error.for_setting("TENANCY_BOOTSTRAPPERS"))?;
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds.sort_unstable();
+        Ok(kinds)
+    }
+
+    /// Whether the bootstrapper is enabled.
+    #[must_use]
+    pub fn bootstraps(&self, kind: BootstrapperKind) -> bool {
+        self.bootstrappers.iter().any(|name| {
+            name.parse::<BootstrapperKind>()
+                .is_ok_and(|parsed| parsed == kind)
+        })
+    }
+
+    /// How PostgreSQL keeps tenants apart.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `TENANCY_POSTGRES_MODE` isn't `database` or `schema`.
+    pub fn postgres_mode(&self) -> Result<PostgresMode, TenancyError> {
+        if self.postgres_mode.trim().is_empty() {
+            return Ok(PostgresMode::default());
+        }
+        self.postgres_mode
+            .parse()
+            .map_err(|error: TenancyError| error.for_setting("TENANCY_POSTGRES_MODE"))
+    }
+
+    /// Where the create pipeline runs.
+    #[must_use]
+    pub fn lifecycle_mode(&self) -> ExecutionMode {
+        ExecutionMode::from(self.queue_lifecycle)
+    }
+
+    /// Whether a lifecycle step is switched on.
+    #[must_use]
+    pub fn runs(&self, step: LifecycleStep) -> bool {
+        match step {
+            LifecycleStep::CreateDatabase => self.create_database,
+            LifecycleStep::MigrateDatabase => self.migrate_database,
+            LifecycleStep::SeedDatabase => self.seed_database,
+            LifecycleStep::DeleteDatabase => self.delete_database,
+            LifecycleStep::DeleteDomains => true,
+        }
     }
 
     /// Whether `host` is one of the central domains. Comparison ignores case and a port.
@@ -300,12 +321,35 @@ mod tests {
     }
 
     #[test]
-    fn identification_modes_parse() {
-        assert_eq!(Identification::parse("path"), Ok(Identification::Path));
+    fn settings_parse_through_their_enums() {
+        let mut config = TenancyConfig::default();
         assert_eq!(
-            Identification::parse("Domain-Or-Subdomain"),
-            Ok(Identification::DomainOrSubdomain)
+            config.identification(),
+            Ok(Some(IdentificationStrategy::DomainOrSubdomain))
         );
-        assert!(Identification::parse("nope").is_err());
+        config.identification = "manual".into();
+        assert_eq!(config.identification(), Ok(None));
+        config.identification = "nope".into();
+        let error = config.validate().unwrap_err().to_string();
+        assert!(
+            error.starts_with("TENANCY_IDENTIFICATION `nope`"),
+            "{error}"
+        );
+
+        config.identification = "path".into();
+        config.bootstrappers = vec!["queue".into(), "Database".into(), "queue".into()];
+        assert_eq!(
+            config.bootstrapper_kinds(),
+            Ok(vec![BootstrapperKind::Database, BootstrapperKind::Queue])
+        );
+        assert!(config.bootstraps(BootstrapperKind::Queue));
+        assert!(!config.bootstraps(BootstrapperKind::Cache));
+        config.bootstrappers.push("search".into());
+        assert!(config.validate().is_err());
+
+        assert_eq!(config.postgres_mode(), Ok(PostgresMode::Database));
+        assert_eq!(config.lifecycle_mode(), ExecutionMode::Sync);
+        assert!(config.runs(LifecycleStep::CreateDatabase));
+        assert!(!config.runs(LifecycleStep::SeedDatabase));
     }
 }
