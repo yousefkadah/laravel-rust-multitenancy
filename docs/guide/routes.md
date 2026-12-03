@@ -17,5 +17,10 @@ pub fn routes(route: &mut Router) {
   parameters receive the tenant ID first.
 - **`universal`** routes work in both; `tenancy::current()` tells which.
 
+::: warning Shared hosts
+With `path`, `request_data` or `origin` identification, central and tenant routes live on the same
+host, so a central route and a tenant route can't have the same method and path.
+:::
+
 Linking works as usual: `route!(posts::index)` builds a URL on the current request's host, so a
 link rendered for `acme.com` stays on `acme.com`.

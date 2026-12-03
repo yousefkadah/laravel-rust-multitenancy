@@ -175,6 +175,8 @@ as global middleware, before the session.
 | `manual` | nothing: attach `InitializeTenancyByDomain` & co. to the routes you choose |
 
 Hosts in `TENANCY_CENTRAL_DOMAINS` are central. A host or ID that matches no tenant is a `404`.
+With `path`, `request_data` and `origin`, central and tenant routes share a host, so give them
+different paths.
 Middleware: `InitializeTenancyBy{Domain,Subdomain,DomainOrSubdomain,Path,RequestData,OriginHeader}`,
 `PreventAccessFromCentralDomains`, `PreventAccessFromUnwantedDomains`, `CentralDomainsOnly`,
 `ScopeSessions`. Lookups can be cached in memory with `TENANCY_RESOLVER_CACHE_TTL`.
@@ -274,8 +276,16 @@ tenancy::testing::act_as(&tenant, async { /* assert on the tenant's database */ 
 ```
 
 Test requests pick the tenant from the URL's host. The package's own suite proves isolation of
-databases, cache keys, files and queued jobs on SQLite, and runs the database managers against
-PostgreSQL and MySQL when `TENANCY_TEST_POSTGRES_URL` / `TENANCY_TEST_MYSQL_URL` are set.
+databases, cache keys, locks, rate limits, files and queued jobs on SQLite, and runs the same
+flow against PostgreSQL (database and schema modes) and MySQL when `TENANCY_TEST_POSTGRES_URL` /
+`TENANCY_TEST_MYSQL_URL` are set. A runnable app lives in [`examples/domain_tenancy`](examples/domain_tenancy/main.rs):
+
+```shell
+cargo run --example domain_tenancy --features sqlite -- migrate
+cargo run --example domain_tenancy --features sqlite -- tenants:create acme --domain=acme
+cargo run --example domain_tenancy --features sqlite -- serve
+curl http://acme.localhost:8000/projects
+```
 
 ## Configuration
 

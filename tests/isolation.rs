@@ -169,3 +169,56 @@ async fn queued_jobs_run_as_the_tenant_that_dispatched_them(app: Application) {
         .await
         .assert_dont_see("from-job");
 }
+
+#[laravel::test(app = common::create)]
+async fn locks_and_rate_limits_are_per_tenant(app: Application) -> laravel::Result<()> {
+    use laravel::rate_limit::{self, Limit};
+    use std::time::Duration;
+
+    common::migrate(&app).await;
+    let tenancy = tenancy::tenancy().await?;
+    let acme = tenancy.create(tenancy::NewTenant::with_id("acme")).await?;
+    let beta = tenancy.create(tenancy::NewTenant::with_id("beta")).await?;
+
+    let held = tenancy
+        .run(&acme, async {
+            let first = laravel::cache::lock("report", Duration::from_secs(30))?;
+            let second = laravel::cache::lock("report", Duration::from_secs(30))?;
+            let acquired = (first.acquire().await?, second.acquire().await?);
+            assert!(first.release().await?, "the owner releases its lock");
+            Ok::<_, laravel::Error>(acquired)
+        })
+        .await??;
+    assert_eq!(held, (true, false), "a held lock can't be taken twice");
+
+    let limited = tenancy
+        .run(&acme, async {
+            let first = rate_limit::attempt("exports", Limit::per_minute(1)).await?;
+            let second = rate_limit::attempt("exports", Limit::per_minute(1)).await?;
+            Ok::<_, laravel::Error>((first.is_ok(), second.is_ok()))
+        })
+        .await??;
+    assert_eq!(
+        limited,
+        (true, false),
+        "the limit applies within the tenant"
+    );
+
+    let other = tenancy
+        .run(&beta, async {
+            let lock = laravel::cache::lock("report", Duration::from_secs(30))?
+                .acquire()
+                .await?;
+            let limit = rate_limit::attempt("exports", Limit::per_minute(1))
+                .await?
+                .is_ok();
+            Ok::<_, laravel::Error>((lock, limit))
+        })
+        .await??;
+    assert_eq!(
+        other,
+        (true, true),
+        "another tenant has its own locks and limits"
+    );
+    Ok(())
+}
