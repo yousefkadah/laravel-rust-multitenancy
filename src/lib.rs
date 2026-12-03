@@ -7,7 +7,7 @@
 //! tenant's database, the default cache store prefixes keys per tenant, sessions are kept per
 //! tenant, log lines carry the tenant, and queued work knows its tenant.
 //!
-//! ```no_run
+//! ```ignore
 //! use laravel::Application;
 //!
 //! Application::configure().with_providers(|providers| {

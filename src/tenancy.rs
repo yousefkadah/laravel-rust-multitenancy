@@ -850,7 +850,7 @@ impl Tenancy {
     {
         let mut results = Vec::new();
         for tenant in self.select(ids).await? {
-            let output = match self.run(&tenant, callback(tenant.clone())).await {
+            let output = match Box::pin(self.run(&tenant, callback(tenant.clone()))).await {
                 Ok(output) => output,
                 Err(error) => Err(error),
             };
@@ -926,7 +926,7 @@ impl Tenancy {
         }
 
         let inner_tenant = Arc::clone(&tenant);
-        let body = async move {
+        let body = Box::pin(async move {
             if events {
                 event::dispatch(TenancyInitialized {
                     tenant: (*inner_tenant).clone(),
@@ -943,7 +943,7 @@ impl Tenancy {
                 laravel::report(error);
             }
             Ok::<_, laravel::Error>(output)
-        };
+        });
 
         let output = match &database {
             Some(database) => {

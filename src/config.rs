@@ -188,6 +188,11 @@ pub struct TenancyConfig {
     /// Seconds an impersonation token stays valid.
     #[env("TENANCY_IMPERSONATION_TTL", default = 60)]
     pub impersonation_ttl: u64,
+
+    /// Set by `tenants:run` in the child processes it starts: the tenant the whole process runs
+    /// as. Leave it empty.
+    #[env("TENANCY_RUN_TENANT", default = "")]
+    pub run_tenant: String,
 }
 
 impl TenancyConfig {

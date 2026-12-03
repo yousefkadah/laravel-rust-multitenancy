@@ -16,6 +16,11 @@ pub fn directory() -> PathBuf {
 
 /// A test application whose central database and tenant databases live in `dir`.
 pub fn configure_in(dir: &Path) -> ApplicationBuilder {
+    configure_with(dir, routes)
+}
+
+/// A test application with routes of its own.
+pub fn configure_with(dir: &Path, routes: fn(&mut Router)) -> ApplicationBuilder {
     let central = format!("sqlite://{}/central.sqlite?mode=rwc", dir.display());
     let tenants = dir.display().to_string();
     Application::configure()
@@ -32,7 +37,7 @@ pub fn configure_in(dir: &Path) -> ApplicationBuilder {
                     .tenant_seeder(seed_notes),
             );
         })
-        .with_routing(|routing, _| {
+        .with_routing(move |routing, _| {
             routing.web(routes);
         })
 }

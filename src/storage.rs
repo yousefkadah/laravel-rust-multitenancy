@@ -27,8 +27,11 @@ use laravel::storage::{self, Disk};
 
 use crate::config::TenancyConfig;
 
-fn built() -> &'static Mutex<HashMap<(String, String, PathBuf), Disk>> {
-    static BUILT: OnceLock<Mutex<HashMap<(String, String, PathBuf), Disk>>> = OnceLock::new();
+/// Built tenant disks by disk name, tenant and root.
+type Disks = Mutex<HashMap<(String, String, PathBuf), Disk>>;
+
+fn built() -> &'static Disks {
+    static BUILT: OnceLock<Disks> = OnceLock::new();
     BUILT.get_or_init(Mutex::default)
 }
 

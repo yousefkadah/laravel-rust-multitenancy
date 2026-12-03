@@ -55,7 +55,6 @@ pub trait BelongsToTenant: Model {
 }
 
 /// Filter a query to the active tenant's rows. Use it with `Model::query().scope(scope)`.
-#[must_use]
 pub fn scope<M: BelongsToTenant>(query: Builder<M>) -> Builder<M> {
     match crate::context::current_id() {
         Some(id) => query.filter(M::tenant_column().eq(id)),

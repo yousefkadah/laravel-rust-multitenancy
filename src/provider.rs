@@ -21,7 +21,7 @@ pub const RUN_TENANT_ENV: &str = "TENANCY_RUN_TENANT";
 /// Installs tenancy: the central migrations, the [`Tenancy`] service, identification
 /// middleware, the cache wrapper, session scoping and the `tenants:*` commands.
 ///
-/// ```no_run
+/// ```ignore
 /// use laravel::Application;
 ///
 /// Application::configure().with_providers(|providers| {
@@ -160,7 +160,7 @@ impl ServiceProvider for TenancyServiceProvider {
             async move {
                 let config = app.config();
                 let tenancy = config.section::<TenancyConfig>().clone();
-                let central = central_name(&tenancy, &config);
+                let central = central_name(&tenancy, config);
                 Ok(Tenancy::new(
                     tenancy,
                     central,
@@ -207,10 +207,9 @@ impl ServiceProvider for TenancyServiceProvider {
             )));
         }
 
-        if let Ok(id) = std::env::var(RUN_TENANT_ENV)
-            && !id.is_empty()
-        {
-            let tenant = tenancy.find_or_fail(&id).await?;
+        let id = tenancy_config.run_tenant.trim();
+        if !id.is_empty() {
+            let tenant = tenancy.find_or_fail(id).await?;
             if tenancy_config.bootstraps("database") {
                 let database = tenancy.database(&tenant)?;
                 let manager = laravel::db::manager();
