@@ -83,12 +83,17 @@ pub async fn consume_impersonation(token: &str) -> laravel::Result<Impersonation
     .select_one()
     .await?
     .ok_or(TenancyError::InvalidImpersonationToken)?;
-    db::query!(
+    // Claim the token by deleting it: only the request whose delete removed the row may log in,
+    // so two requests racing with one token can't both use it.
+    let claimed = db::query!(
         central,
         "DELETE FROM tenant_user_impersonation_tokens WHERE token = {token}"
     )
     .delete()
     .await?;
+    if claimed == 0 {
+        return Err(TenancyError::InvalidImpersonationToken.into());
+    }
 
     let created_at: Option<laravel::time::Timestamp> = row.try_get("created_at")?;
     let ttl = Duration::from_secs(tenancy.config().impersonation_ttl);
