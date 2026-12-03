@@ -1,4 +1,10 @@
-//! Helpers for testing tenant-aware applications.
+//! Helpers for testing tenant-aware applications. Enable the `testing` feature in your
+//! `[dev-dependencies]`:
+//!
+//! ```toml
+//! [dev-dependencies]
+//! laravel-rust-multitenancy = { version = "0.1", features = ["testing"] }
+//! ```
 //!
 //! ```no_run
 //! # async fn example() -> laravel::Result<()> {

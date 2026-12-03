@@ -34,6 +34,7 @@ pub mod single_db;
 pub(crate) mod support;
 pub mod tenancy;
 pub mod tenant;
+#[cfg(feature = "testing")]
 pub mod testing;
 
 /// Shortcut for [`bootstrappers::filesystem`]: tenant-scoped disks, `tenancy::storage::put(..)`.

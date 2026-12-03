@@ -31,6 +31,8 @@ default = []
 sqlite = ["laravel-rust/database-sqlite"]
 postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
+# `tenancy::testing`: helpers for testing tenant-aware applications.
+testing = []
 
 [dependencies]
 # Laravel Rust pins its internal crates to the exact same version, and the tenant migrator uses
@@ -53,4 +55,4 @@ tokio = { version = "1", features = ["rt", "macros", "sync", "time", "fs"] }
 tempfile = "3"
 
 [package.metadata.docs.rs]
-features = ["sqlite", "postgres", "mysql"]
+features = ["sqlite", "postgres", "mysql", "testing"]
