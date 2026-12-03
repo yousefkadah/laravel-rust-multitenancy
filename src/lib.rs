@@ -21,7 +21,6 @@
 //! See the [guide](https://yousefkadah.github.io/laravel-rust-multitenancy/) for everything else.
 
 pub mod bootstrappers;
-pub mod cache;
 pub mod commands;
 pub mod config;
 pub mod database;
@@ -31,15 +30,17 @@ pub mod features;
 pub mod identification;
 pub mod lifecycle;
 pub mod provider;
-pub mod queue;
 pub mod routes;
 pub mod single_db;
-pub mod storage;
 pub(crate) mod support;
 pub mod tenancy;
 pub mod tenant;
 pub mod testing;
 
+/// Shortcut for [`bootstrappers::filesystem`]: tenant-scoped disks, `tenancy::storage::put(..)`.
+pub use crate::bootstrappers::filesystem as storage;
+/// Shortcut for [`bootstrappers::queue`]: `tenancy::queue::tenant_aware`.
+pub use crate::bootstrappers::queue;
 pub use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
 pub use crate::config::TenancyConfig;
 pub use crate::database::{DatabaseDriver, PostgresMode};

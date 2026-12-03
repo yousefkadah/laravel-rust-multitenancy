@@ -33,7 +33,25 @@
 //! Laravel restores a job's models before its middleware runs, so tenant-aware jobs should carry
 //! IDs rather than tenant models, and load the models in `handle`.
 
-use laravel::queue::{Next, Queueable, job, middleware};
+use futures_util::future::BoxFuture;
+use laravel::queue::{Next, middleware};
+
+use super::{Bootstrapper, BootstrapperKind, TenantScope};
+
+/// See the [module documentation](self).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueueBootstrapper;
+
+impl Bootstrapper for QueueBootstrapper {
+    fn name(&self) -> &'static str {
+        BootstrapperKind::Queue.as_str()
+    }
+
+    fn bootstrap<'a>(&'a self, scope: &'a mut TenantScope) -> BoxFuture<'a, laravel::Result<()>> {
+        scope.propagate_to_queue();
+        Box::pin(async { Ok(()) })
+    }
+}
 
 /// Job middleware that runs the job as the tenant that dispatched it. Jobs dispatched in the
 /// central application run unchanged.
@@ -55,30 +73,4 @@ pub async fn tenant_aware(next: Next) -> laravel::Result<()> {
     let tenancy = crate::tenancy().await?;
     let tenant = tenancy.find_or_fail(&snapshot.id).await?;
     tenancy.run(&tenant, next.run()).await?
-}
-
-/// The create pipeline as a job, dispatched by [`Tenancy::create`](crate::Tenancy::create) when
-/// `TENANCY_QUEUE_LIFECYCLE=true`: create the database, migrate it and seed it.
-#[derive(Queueable)]
-pub struct SetUpTenant {
-    /// The tenant to set up.
-    pub tenant_id: String,
-}
-
-#[job(tries = 1)]
-impl SetUpTenant {
-    async fn handle(self) -> laravel::Result<()> {
-        let tenancy = crate::tenancy().await?;
-        let tenant = tenancy.find_or_fail(&self.tenant_id).await?;
-        tenancy.set_up(&tenant).await
-    }
-}
-
-pub(crate) async fn dispatch_set_up(tenant: &crate::Tenant) -> laravel::Result<()> {
-    SetUpTenant {
-        tenant_id: tenant.id.clone(),
-    }
-    .dispatch()
-    .await?;
-    Ok(())
 }

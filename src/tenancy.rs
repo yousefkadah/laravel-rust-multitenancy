@@ -11,7 +11,7 @@ use laravel::event;
 use laravel_db::db::migrations::{Migrations, Migrator};
 use serde_json::{Map, Value, json};
 
-use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
+use crate::bootstrappers::{Bootstrapper, BootstrapperRegistry, TenantScope};
 use crate::config::TenancyConfig;
 use crate::database::{DatabaseManagerRegistry, TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
@@ -64,7 +64,8 @@ struct Inner {
     lookups: TtlCache<Option<Tenant>>,
     migrations: Migrations,
     seeder: Option<SeederFn>,
-    bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+    bootstrappers: BootstrapperRegistry,
+    active: Vec<Arc<dyn Bootstrapper>>,
 }
 
 impl std::fmt::Debug for Tenancy {
@@ -159,13 +160,14 @@ pub(crate) struct Parts {
     pub databases: DatabaseManagerRegistry,
     pub migrations: Migrations,
     pub seeder: Option<SeederFn>,
-    pub bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+    pub bootstrappers: BootstrapperRegistry,
 }
 
 impl Tenancy {
     /// Build the service. The [provider](crate::TenancyServiceProvider) does this.
     pub(crate) fn new(parts: Parts) -> Self {
         let lookups = TtlCache::new(Duration::from_secs(parts.config.resolver_cache_ttl));
+        let active = parts.bootstrappers.enabled(&parts.config);
         Self {
             inner: Arc::new(Inner {
                 config: parts.config,
@@ -178,6 +180,7 @@ impl Tenancy {
                 migrations: parts.migrations,
                 seeder: parts.seeder,
                 bootstrappers: parts.bootstrappers,
+                active,
             }),
         }
     }
@@ -204,6 +207,12 @@ impl Tenancy {
     #[must_use]
     pub fn database_managers(&self) -> &DatabaseManagerRegistry {
         &self.inner.databases
+    }
+
+    /// The bootstrappers, by kind.
+    #[must_use]
+    pub fn bootstrappers(&self) -> &BootstrapperRegistry {
+        &self.inner.bootstrappers
     }
 
     /// The tenant connections currently registered.
@@ -388,7 +397,7 @@ impl Tenancy {
         let tenant = self.store(new.id, new.data, &new.domains).await?;
 
         if self.inner.config.lifecycle_mode() == ExecutionMode::Queued {
-            crate::queue::dispatch_set_up(&tenant).await?;
+            crate::lifecycle::set_up_tenant::dispatch(&tenant).await?;
             return Ok(tenant);
         }
 
@@ -779,7 +788,6 @@ impl Tenancy {
         events: bool,
         set_context: bool,
     ) -> laravel::Result<F::Output> {
-        let config = &self.inner.config;
         if events {
             event::dispatch(InitializingTenancy {
                 tenant: (*tenant).clone(),
@@ -787,37 +795,27 @@ impl Tenancy {
             .await?;
         }
 
-        let database = if config.bootstraps(BootstrapperKind::Database) {
-            Some(self.database(&tenant)?)
-        } else {
-            None
-        };
-        let lease = database.as_ref().map(|database| {
-            self.inner
-                .connections
-                .lease(database, config.db_max_tenant_connections)
-        });
-
-        let previous = if set_context {
-            context::set_context_values(Some(&tenant), config.bootstraps(BootstrapperKind::Queue))
-        } else {
-            None
-        };
-
+        let mut scope = TenantScope::new(self.clone(), Arc::clone(&tenant));
         let mut booted = Vec::new();
-        for bootstrapper in &self.inner.bootstrappers {
-            if let Err(error) = bootstrapper.bootstrap(&tenant).await {
+        for bootstrapper in &self.inner.active {
+            if let Err(error) = bootstrapper.bootstrap(&mut scope).await {
                 revert(&booted, &tenant).await;
-                context::restore_context_values(previous);
                 return Err(
                     error.context(format!("the `{}` bootstrapper failed", bootstrapper.name()))
                 );
             }
             booted.push(Arc::clone(bootstrapper));
         }
+        let applied = scope.finish();
+
+        let previous = if set_context {
+            context::set_context_values(Some(&tenant), applied.propagate)
+        } else {
+            None
+        };
 
         let inner_tenant = Arc::clone(&tenant);
-        let body = Box::pin(async move {
+        let body = async move {
             if events {
                 event::dispatch(TenancyInitialized {
                     tenant: (*inner_tenant).clone(),
@@ -834,22 +832,16 @@ impl Tenancy {
                 laravel::report(error);
             }
             Ok::<_, laravel::Error>(output)
-        });
-
-        let output = match &database {
-            Some(database) => {
-                context::scope(
-                    Some(Arc::clone(&tenant)),
-                    db::using_connection(database.connection.clone(), body),
-                )
-                .await
-            }
-            None => context::scope(Some(Arc::clone(&tenant)), body).await,
         };
+        let body = Box::pin(with_connection(
+            applied.connection,
+            instrumented(applied.span, body),
+        ));
+        let output = context::scope(Some(Arc::clone(&tenant)), body).await;
 
         revert(&booted, &tenant).await;
         context::restore_context_values(previous);
-        drop(lease);
+        drop(applied.guards);
         if events
             && let Err(error) = event::dispatch(TenancyEnded {
                 tenant: (*tenant).clone(),
@@ -1006,6 +998,23 @@ impl Tenancy {
             self.delete(&tenant.id).await?;
         }
         Ok(pending.len())
+    }
+}
+
+/// Run `future` with `connection` as its default database connection, if there is one.
+async fn with_connection<F: Future>(connection: Option<String>, future: F) -> F::Output {
+    match connection {
+        Some(connection) => db::using_connection(connection, future).await,
+        None => future.await,
+    }
+}
+
+/// Run `future` inside `span`, if there is one.
+async fn instrumented<F: Future>(span: Option<tracing::Span>, future: F) -> F::Output {
+    use tracing::Instrument;
+    match span {
+        Some(span) => future.instrument(span).await,
+        None => future.await,
     }
 }
 

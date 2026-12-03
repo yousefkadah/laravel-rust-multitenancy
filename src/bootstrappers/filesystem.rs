@@ -16,7 +16,8 @@
 //!
 //! Only local disks named in `TENANCY_FILESYSTEM_DISKS` (`local,public`) are scoped. Other disks,
 //! such as S3, are returned unchanged; prefix their paths with [`path`] yourself. Public files of
-//! a tenant are served by the tenant asset route (see [`tenant_asset`](crate::features::tenant_asset)).
+//! a tenant are served by the tenant asset route (see
+//! [`tenant_asset`](crate::features::assets::tenant_asset)).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,8 +26,19 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use laravel::config::filesystems::{DiskConfig, LocalDisk};
 use laravel::storage::{self, Disk};
 
-use crate::bootstrappers::BootstrapperKind;
+use super::{Bootstrapper, BootstrapperKind};
 use crate::config::TenancyConfig;
+
+/// See the [module documentation](self). Its work happens in [`disk`], which reads the active
+/// tenant, so it has nothing to set up per run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FilesystemBootstrapper;
+
+impl Bootstrapper for FilesystemBootstrapper {
+    fn name(&self) -> &'static str {
+        BootstrapperKind::Filesystem.as_str()
+    }
+}
 
 /// Built tenant disks by disk name, tenant and root.
 type Disks = Mutex<HashMap<(String, String, PathBuf), Disk>>;

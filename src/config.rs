@@ -236,6 +236,17 @@ impl TenancyConfig {
         }
     }
 
+    /// The central connection's name: `TENANCY_CENTRAL_CONNECTION`, else the application's
+    /// default connection.
+    #[must_use]
+    pub fn central_connection_name(&self, config: &laravel::config::Config) -> String {
+        if self.central_connection.trim().is_empty() {
+            config.database.default.clone()
+        } else {
+            self.central_connection.trim().to_owned()
+        }
+    }
+
     /// Whether `host` is one of the central domains. Comparison ignores case and a port.
     #[must_use]
     pub fn is_central_domain(&self, host: &str) -> bool {

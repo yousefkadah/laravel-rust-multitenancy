@@ -8,11 +8,11 @@ use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel_db::db::migrations::Migrations;
 
-use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
-use crate::cache::{STORE, TenantCacheSettings, TenantStore};
+use crate::bootstrappers::session::ScopeSessions;
+use crate::bootstrappers::{Bootstrapper, BootstrapperKind, BootstrapperRegistry};
 use crate::config::TenancyConfig;
 use crate::database::{DatabaseDriver, DatabaseManager, DatabaseManagerRegistry};
-use crate::identification::{IdentifyTenant, ScopeSessions};
+use crate::identification::IdentifyTenant;
 use crate::tenancy::{Parts, SeederFn, Tenancy};
 use crate::tenant::{DatabaseTenantRepository, IdGenerator, TenantRepository, UuidV7Generator};
 
@@ -40,7 +40,7 @@ pub const RUN_TENANT_ENV: &str = "TENANCY_RUN_TENANT";
 pub struct TenancyServiceProvider {
     migrations: Migrations,
     seeder: Option<SeederFn>,
-    bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+    bootstrappers: BootstrapperRegistry,
     repository: RepositoryFactory,
     ids: Arc<dyn IdGenerator>,
     database_managers: Vec<(DatabaseDriver, Arc<dyn DatabaseManager>)>,
@@ -51,7 +51,7 @@ impl Default for TenancyServiceProvider {
         Self {
             migrations: Migrations::default(),
             seeder: None,
-            bootstrappers: Vec::new(),
+            bootstrappers: BootstrapperRegistry::with_defaults(),
             repository: Arc::new(|central| Arc::new(DatabaseTenantRepository::new(central))),
             ids: Arc::new(UuidV7Generator),
             database_managers: Vec::new(),
@@ -63,14 +63,7 @@ impl std::fmt::Debug for TenancyServiceProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TenancyServiceProvider")
             .field("seeder", &self.seeder.is_some())
-            .field(
-                "bootstrappers",
-                &self
-                    .bootstrappers
-                    .iter()
-                    .map(|b| b.name())
-                    .collect::<Vec<_>>(),
-            )
+            .field("bootstrappers", &self.bootstrappers)
             .finish_non_exhaustive()
     }
 }
@@ -138,56 +131,20 @@ impl TenancyServiceProvider {
     /// Add a [`Bootstrapper`] of your own.
     #[must_use]
     pub fn bootstrapper(mut self, bootstrapper: impl Bootstrapper) -> Self {
-        self.bootstrappers.push(Arc::new(bootstrapper));
+        self.bootstrappers.add(bootstrapper);
         self
     }
-}
 
-/// The central connection's name.
-fn central_name(tenancy: &TenancyConfig, config: &Config) -> String {
-    if tenancy.central_connection.trim().is_empty() {
-        config.database.default.clone()
-    } else {
-        tenancy.central_connection.trim().to_owned()
-    }
-}
-
-/// Keep the framework's own tables (queued jobs, failed jobs, batches, database sessions and
-/// cache, workflows) on the central connection: otherwise a job dispatched inside a tenant would
-/// land in the tenant's `jobs` table, where no worker looks.
-fn pin_infrastructure(config: &mut Config, central: &str) {
-    use laravel::config::cache::StoreConfig as CacheStore;
-    use laravel::config::queue::{ConnectionConfig as QueueConnection, FailedJobs};
-    use laravel::config::session::Driver as SessionDriver;
-    use laravel::config::workflow::StoreConfig as WorkflowStore;
-
-    let pin = |connection: &mut Option<String>| {
-        if connection.is_none() {
-            *connection = Some(central.to_owned());
-        }
-    };
-    for connection in config.queue.connections.values_mut() {
-        if let QueueConnection::Database(queue) = connection {
-            pin(&mut queue.connection);
-        }
-    }
-    if let FailedJobs::Database(failed) = &mut config.queue.failed {
-        pin(&mut failed.connection);
-    }
-    pin(&mut config.queue.batches.connection);
-    if config.session.driver == SessionDriver::Database {
-        pin(&mut config.session.connection);
-    }
-    for store in config.cache.stores.values_mut() {
-        if let CacheStore::Database(store) = store {
-            pin(&mut store.connection);
-            pin(&mut store.lock_connection);
-        }
-    }
-    for store in config.workflow.stores.values_mut() {
-        if let WorkflowStore::Database(store) = store {
-            pin(&mut store.connection);
-        }
+    /// Use `bootstrapper` for `kind` instead of the built-in one. It runs when `kind` is in
+    /// `TENANCY_BOOTSTRAPPERS`.
+    #[must_use]
+    pub fn bootstrapper_for(
+        mut self,
+        kind: BootstrapperKind,
+        bootstrapper: impl Bootstrapper,
+    ) -> Self {
+        self.bootstrappers.register(kind, bootstrapper);
+        self
     }
 }
 
@@ -195,10 +152,8 @@ impl ServiceProvider for TenancyServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
         let tenancy = config.section::<TenancyConfig>().clone();
-        let central = central_name(&tenancy, config);
-        pin_infrastructure(config, &central);
-        if tenancy.bootstraps(BootstrapperKind::Cache) && tenancy.cache_wrap_default {
-            crate::cache::wrap_default(config);
+        for bootstrapper in self.bootstrappers.enabled(&tenancy) {
+            bootstrapper.configure(config, &tenancy);
         }
     }
 
@@ -213,7 +168,7 @@ impl ServiceProvider for TenancyServiceProvider {
             async move {
                 let config = app.config();
                 let tenancy = config.section::<TenancyConfig>().clone();
-                let central = central_name(&tenancy, config);
+                let central = tenancy.central_connection_name(config);
                 let mut databases =
                     DatabaseManagerRegistry::with_defaults(tenancy.postgres_mode()?);
                 for (driver, manager) in &provider.database_managers {
@@ -232,14 +187,10 @@ impl ServiceProvider for TenancyServiceProvider {
             }
         });
 
-        app.cache().extend(STORE, |_app, definition| async move {
-            let inner = definition
-                .settings::<TenantCacheSettings>()
-                .map(|settings| settings.inner.clone())?;
-            Ok(TenantStore::new(inner))
-        });
-
         let config = app.config().section::<TenancyConfig>().clone();
+        for bootstrapper in self.bootstrappers.enabled(&config) {
+            bootstrapper.register(app, &config);
+        }
         if let Ok(Some(mode)) = config.identification()
             && mode.is_global()
         {

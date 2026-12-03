@@ -1,7 +1,7 @@
 //! The `cache` bootstrapper: the application's default cache store, with every key prefixed by
 //! the active tenant.
 //!
-//! At startup the provider wraps the default store (`CACHE_STORE`) in a store named `tenancy`
+//! At startup the bootstrapper wraps the default store (`CACHE_STORE`) in a store named `tenancy`
 //! and makes that the default. The wrapper forwards every operation to the original store, adding
 //! `TENANCY_CACHE_PREFIX` (`tenant_%tenant%_`) to the key while a tenant is active. So
 //! `laravel::cache::get`, `remember`, `lock`, rate limiting, and the `cache` session driver are
@@ -24,10 +24,37 @@ use std::fmt;
 use std::time::Duration;
 
 use laravel::cache::{Repository, Store};
+use laravel::config::Config;
+use laravel::container::Registrar;
 use serde_json::Value;
 
-use crate::bootstrappers::BootstrapperKind;
+use super::{Bootstrapper, BootstrapperKind};
 use crate::config::TenancyConfig;
+
+/// See the [module documentation](self).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CacheBootstrapper;
+
+impl Bootstrapper for CacheBootstrapper {
+    fn name(&self) -> &'static str {
+        BootstrapperKind::Cache.as_str()
+    }
+
+    fn configure(&self, config: &mut Config, tenancy: &TenancyConfig) {
+        if tenancy.cache_wrap_default {
+            wrap_default(config);
+        }
+    }
+
+    fn register(&self, app: &mut Registrar, _tenancy: &TenancyConfig) {
+        app.cache().extend(STORE, |_app, definition| async move {
+            let inner = definition
+                .settings::<TenantCacheSettings>()
+                .map(|settings| settings.inner.clone())?;
+            Ok(TenantStore::new(inner))
+        });
+    }
+}
 
 /// The name of the wrapping store and its driver.
 pub const STORE: &str = "tenancy";
@@ -249,9 +276,9 @@ impl Store for TenantStore {
     }
 }
 
-/// Point the default cache store at the `tenancy` wrapper. The provider calls this from its
-/// `config` hook when the `cache` bootstrapper is on and `TENANCY_CACHE_WRAP_DEFAULT` is true.
-pub(crate) fn wrap_default(config: &mut laravel::config::Config) {
+/// Point the default cache store at the `tenancy` wrapper, when `TENANCY_CACHE_WRAP_DEFAULT` is
+/// true.
+fn wrap_default(config: &mut Config) {
     use laravel::config::cache::StoreConfig;
 
     let inner = config.cache.default.clone();

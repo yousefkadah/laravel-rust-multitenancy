@@ -1,7 +1,7 @@
 //! The tenant connections registered with Laravel's database manager.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::config::database::{ConnectionConfig, Source};
 use laravel::db;
@@ -13,9 +13,9 @@ use super::TenantDatabase;
 /// Registering a connection doesn't open it. When more than `limit` tenants have connections,
 /// the least recently used idle one is unregistered, which closes its pool once its last query
 /// finishes. Connections a request is using are never evicted.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TenantConnections {
-    state: Mutex<ConnectionsState>,
+    state: Arc<Mutex<ConnectionsState>>,
 }
 
 #[derive(Debug, Default)]
@@ -33,18 +33,14 @@ struct ConnectionEntry {
 
 /// Marks a tenant connection as in use until dropped.
 #[derive(Debug)]
-pub struct ConnectionLease<'a> {
-    connections: &'a TenantConnections,
+pub struct ConnectionLease {
+    state: Arc<Mutex<ConnectionsState>>,
     name: String,
 }
 
-impl Drop for ConnectionLease<'_> {
+impl Drop for ConnectionLease {
     fn drop(&mut self) {
-        let mut state = self
-            .connections
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = state.entries.get_mut(&self.name) {
             entry.active = entry.active.saturating_sub(1);
         }
@@ -53,13 +49,10 @@ impl Drop for ConnectionLease<'_> {
 
 impl TenantConnections {
     /// Register the tenant's connection if needed, and lease it until the lease drops.
-    pub fn lease(&self, database: &TenantDatabase, limit: usize) -> ConnectionLease<'_> {
+    pub fn lease(&self, database: &TenantDatabase, limit: usize) -> ConnectionLease {
         let fingerprint = fingerprint(&database.config);
         let manager = db::manager();
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.tick += 1;
         let tick = state.tick;
 
@@ -95,17 +88,14 @@ impl TenantConnections {
         }
 
         ConnectionLease {
-            connections: self,
+            state: Arc::clone(&self.state),
             name: database.connection.clone(),
         }
     }
 
     /// Forget and unregister a tenant's connection, such as after its database was dropped.
     pub fn forget(&self, connection: &str) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.entries.remove(connection);
         db::manager().remove_connection(connection);
     }
@@ -115,7 +105,7 @@ impl TenantConnections {
     pub fn len(&self) -> usize {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .entries
             .len()
     }
