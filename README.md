@@ -5,7 +5,7 @@
 [![docs.rs](https://img.shields.io/docsrs/laravel-rust-multitenancy)](https://docs.rs/laravel-rust-multitenancy)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.md)
 
-**Automatic multi-tenancy for [Laravel Rust](https://crates.io/crates/laravel-rust).** Install one
+**Automatic multi-tenancy for [Laravel Rust](https://laravel.com/rust/docs).** Install one
 service provider, split your routes into central and tenant routes, and your ordinary application
 code — models, the query builder, `db::query!`, the cache, sessions, logs, queued jobs — runs
 against the right tenant without you passing tenant IDs around.

@@ -1,6 +1,6 @@
 # Introduction
 
-**laravel-rust-multitenancy** makes a [Laravel Rust](https://crates.io/crates/laravel-rust) application
+**laravel-rust-multitenancy** makes a [Laravel Rust](https://laravel.com/rust/docs) application
 multi-tenant: one deployment serves many customers ("tenants"), each with its own data.
 
 The package's first rule is that **your application code shouldn't care about tenancy**. Once the
