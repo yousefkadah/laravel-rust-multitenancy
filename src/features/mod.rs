@@ -11,6 +11,8 @@ use crate::config::TenancyConfig;
 use crate::error::TenancyError;
 use crate::tenant::Tenant;
 
+pub mod maintenance;
+
 /// The path prefix of the tenant asset route.
 pub const ASSET_PREFIX: &str = "/tenancy/assets";
 

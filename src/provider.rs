@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
@@ -12,7 +13,10 @@ use crate::bootstrappers::session::ScopeSessions;
 use crate::bootstrappers::{Bootstrapper, BootstrapperKind, BootstrapperRegistry};
 use crate::config::TenancyConfig;
 use crate::database::{DatabaseDriver, DatabaseManager, DatabaseManagerRegistry};
-use crate::identification::IdentifyTenant;
+use crate::identification::{
+    IdentificationStrategy, IdentifyTenant, NotFound, Resolver, ResolverRegistry,
+    TenantNotFoundHandler,
+};
 use crate::tenancy::{Parts, SeederFn, Tenancy};
 use crate::tenant::{DatabaseTenantRepository, IdGenerator, TenantRepository, UuidV7Generator};
 
@@ -44,6 +48,8 @@ pub struct TenancyServiceProvider {
     repository: RepositoryFactory,
     ids: Arc<dyn IdGenerator>,
     database_managers: Vec<(DatabaseDriver, Arc<dyn DatabaseManager>)>,
+    resolvers: ResolverRegistry,
+    not_found: Arc<dyn TenantNotFoundHandler>,
 }
 
 impl Default for TenancyServiceProvider {
@@ -55,6 +61,8 @@ impl Default for TenancyServiceProvider {
             repository: Arc::new(|central| Arc::new(DatabaseTenantRepository::new(central))),
             ids: Arc::new(UuidV7Generator),
             database_managers: Vec::new(),
+            resolvers: ResolverRegistry::with_defaults(),
+            not_found: Arc::new(NotFound),
         }
     }
 }
@@ -128,6 +136,20 @@ impl TenancyServiceProvider {
         self
     }
 
+    /// Identify requests of `strategy` with `resolver` instead of the built-in one.
+    #[must_use]
+    pub fn resolver(mut self, strategy: IdentificationStrategy, resolver: impl Resolver) -> Self {
+        self.resolvers.register(strategy, resolver);
+        self
+    }
+
+    /// Answer requests that name no tenant with `handler` instead of a `404`.
+    #[must_use]
+    pub fn on_tenant_not_found(mut self, handler: impl TenantNotFoundHandler) -> Self {
+        self.not_found = Arc::new(handler);
+        self
+    }
+
     /// Add a [`Bootstrapper`] of your own.
     #[must_use]
     pub fn bootstrapper(mut self, bootstrapper: impl Bootstrapper) -> Self {
@@ -174,8 +196,14 @@ impl ServiceProvider for TenancyServiceProvider {
                 for (driver, manager) in &provider.database_managers {
                     databases.insert(*driver, Arc::clone(manager));
                 }
+                let resolvers = provider
+                    .resolvers
+                    .clone()
+                    .cached(Duration::from_secs(tenancy.resolver_cache_ttl));
                 Ok(Tenancy::new(Parts {
                     databases,
+                    resolvers,
+                    not_found: Arc::clone(&provider.not_found),
                     repository: (provider.repository)(&central),
                     ids: Arc::clone(&provider.ids),
                     config: tenancy,

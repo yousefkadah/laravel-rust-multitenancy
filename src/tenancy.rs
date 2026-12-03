@@ -22,8 +22,8 @@ use crate::events::{
     TenancyInitialized, TenantCreated, TenantCreating, TenantDeleted, TenantDeleting,
     TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantUpdated,
 };
+use crate::identification::{ResolverRegistry, TenantNotFoundHandler};
 use crate::lifecycle::{ExecutionMode, LifecycleStep};
-use crate::support::TtlCache;
 use crate::tenant::context;
 use crate::tenant::{
     Domain, IdGenerator, Tenant, TenantRepository, keys, normalize_domain, now, validate_domain,
@@ -61,7 +61,8 @@ struct Inner {
     ids: Arc<dyn IdGenerator>,
     databases: DatabaseManagerRegistry,
     connections: TenantConnections,
-    lookups: TtlCache<Option<Tenant>>,
+    resolvers: ResolverRegistry,
+    not_found: Arc<dyn TenantNotFoundHandler>,
     migrations: Migrations,
     seeder: Option<SeederFn>,
     bootstrappers: BootstrapperRegistry,
@@ -158,6 +159,8 @@ pub(crate) struct Parts {
     pub repository: Arc<dyn TenantRepository>,
     pub ids: Arc<dyn IdGenerator>,
     pub databases: DatabaseManagerRegistry,
+    pub resolvers: ResolverRegistry,
+    pub not_found: Arc<dyn TenantNotFoundHandler>,
     pub migrations: Migrations,
     pub seeder: Option<SeederFn>,
     pub bootstrappers: BootstrapperRegistry,
@@ -166,7 +169,6 @@ pub(crate) struct Parts {
 impl Tenancy {
     /// Build the service. The [provider](crate::TenancyServiceProvider) does this.
     pub(crate) fn new(parts: Parts) -> Self {
-        let lookups = TtlCache::new(Duration::from_secs(parts.config.resolver_cache_ttl));
         let active = parts.bootstrappers.enabled(&parts.config);
         Self {
             inner: Arc::new(Inner {
@@ -176,7 +178,8 @@ impl Tenancy {
                 ids: parts.ids,
                 databases: parts.databases,
                 connections: TenantConnections::default(),
-                lookups,
+                resolvers: parts.resolvers,
+                not_found: parts.not_found,
                 migrations: parts.migrations,
                 seeder: parts.seeder,
                 bootstrappers: parts.bootstrappers,
@@ -207,6 +210,18 @@ impl Tenancy {
     #[must_use]
     pub fn database_managers(&self) -> &DatabaseManagerRegistry {
         &self.inner.databases
+    }
+
+    /// The resolvers, by identification strategy.
+    #[must_use]
+    pub fn resolvers(&self) -> &ResolverRegistry {
+        &self.inner.resolvers
+    }
+
+    /// What answers requests that name no tenant.
+    #[must_use]
+    pub fn not_found_handler(&self) -> &dyn TenantNotFoundHandler {
+        &*self.inner.not_found
     }
 
     /// The bootstrappers, by kind.
@@ -251,21 +266,6 @@ impl Tenancy {
         self.find(id)
             .await?
             .ok_or_else(|| TenancyError::TenantNotFound(id.to_owned()).into())
-    }
-
-    /// Find a tenant by ID through the resolver cache (`TENANCY_RESOLVER_CACHE_TTL`).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the central database can't be read.
-    pub async fn find_cached(&self, id: &str) -> laravel::Result<Option<Tenant>> {
-        let key = format!("id:{id}");
-        if let Some(found) = self.cached(&key) {
-            return Ok(found);
-        }
-        let found = self.find(id).await?;
-        self.remember(key, found.clone());
-        Ok(found)
     }
 
     /// Every tenant that isn't waiting in the pending pool, oldest first.
@@ -340,36 +340,22 @@ impl Tenancy {
     }
 
     /// Find the tenant a domain belongs to. `domain` is a full hostname or a subdomain label, as
-    /// stored; use [`identify`](crate::identification) to match a request's host.
-    ///
-    /// Lookups go through the resolver cache when `TENANCY_RESOLVER_CACHE_TTL` is above `0`.
+    /// stored; use [`identify`](crate::identification::identify) to match a request's host.
     ///
     /// # Errors
     ///
-    /// Fails when the central database can't be read.
+    /// Fails when the tenants can't be read.
     pub async fn find_by_domain(&self, domain: &str) -> laravel::Result<Option<Tenant>> {
-        let domain = normalize_domain(domain);
-        let key = format!("domain:{domain}");
-        if let Some(found) = self.cached(&key) {
-            return Ok(found);
-        }
-        let found = self.inner.repository.find_by_domain(&domain).await?;
-        self.remember(key, found.clone());
-        Ok(found)
+        self.inner
+            .repository
+            .find_by_domain(&normalize_domain(domain))
+            .await
     }
 
-    fn cached(&self, key: &str) -> Option<Option<Tenant>> {
-        self.inner.lookups.get(key)
-    }
-
-    fn remember(&self, key: String, tenant: Option<Tenant>) {
-        self.inner.lookups.put(key, tenant);
-    }
-
-    /// Forget every cached lookup. Creating, updating and deleting tenants and domains does this
-    /// for you, in this process.
+    /// Forget every remembered lookup, in the resolvers and the repository. Creating, updating
+    /// and deleting tenants and domains does this for you, in this process.
     pub fn forget_lookups(&self) {
-        self.inner.lookups.clear();
+        self.inner.resolvers.flush();
         self.inner.repository.flush();
     }
 
