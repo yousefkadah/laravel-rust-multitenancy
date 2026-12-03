@@ -5,7 +5,7 @@
 //! 1. A task-local scope set by [`Tenancy::run`](crate::Tenancy::run) and by the identification
 //!    middleware. It covers exactly the future that runs as the tenant, and
 //!    [`Tenancy::central`](crate::Tenancy::central) sets it to "no tenant".
-//! 2. A hidden value on the Laravel [context](laravel::context). Laravel copies context values into
+//! 2. A hidden value on the Laravel [`laravel::context`]. Laravel copies context values into
 //!    every queued job, queued listener and workflow dispatched from the request, so they know their
 //!    tenant without any code in the job.
 //! 3. The tenant of the whole process, which `tenants:run` sets in the child process it starts.

@@ -31,7 +31,7 @@ use crate::tenant::{
 pub type SeederFn = Arc<dyn Fn() -> BoxFuture<'static, laravel::Result<()>> + Send + Sync>;
 
 /// The tenancy service. Resolve it with `Inject<Tenancy>` in handlers, commands and jobs, or with
-/// [`tenancy::tenancy()`](crate::tenancy) anywhere else.
+/// [`tenancy::tenancy()`](crate::tenancy()) anywhere else.
 ///
 /// ```no_run
 /// use laravel::container::Inject;
