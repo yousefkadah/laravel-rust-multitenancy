@@ -1,5 +1,8 @@
 # Features
 
+Each feature is one file in `src/features/`. Tenant assets is on by default; the others are
+functions and `Tenancy` methods you call when you need them.
+
 ## Maintenance mode
 
 ```shell
@@ -61,3 +64,9 @@ request, so this replaces stancl's TenantConfig.)
 ## Resource syncing
 
 Not yet — see the [roadmap](./roadmap).
+
+## Your own
+
+A feature that registers routes, middleware or drivers at startup implements
+`tenancy::features::Feature` and is added with `TenancyServiceProvider::new().feature(MyFeature)`.
+See [Architecture & extending](./architecture#a-feature).

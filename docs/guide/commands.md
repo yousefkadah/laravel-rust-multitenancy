@@ -3,7 +3,7 @@
 | Command | |
 | --- | --- |
 | `tenancy:install` | create `database/migrations/tenant`, print the setup steps |
-| `tenants:list [--pending]` | tenants, their domains and state |
+| `tenants:list [--pending]` | tenants, their domains and status (`active`, `pending`, `maintenance`) |
 | `tenants:create [id] [--domain=..]… [--data='{"plan":"pro"}']` | create a tenant and run the lifecycle |
 | `tenants:delete <id>…` | delete tenants and their databases |
 | `tenants:migrate [--fresh]` | run tenant migrations |
@@ -29,3 +29,9 @@ laravel tenants:run "users:import --fresh" --tenants=acme,beta
 Each tenant gets a child process of your application with `TENANCY_RUN_TENANT=<id>`. At boot,
 that process makes the tenant's connection the default and the tenant current, so the command is
 scoped end to end, including jobs it dispatches.
+
+## Your own
+
+Each command is one file in `src/commands/`. Your own are ordinary Laravel Rust commands: take
+`Inject<Tenancy>` and use `run_for_each` to run something in every tenant. See
+[Architecture & extending](./architecture#a-command).

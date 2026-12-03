@@ -14,8 +14,14 @@ PHP. This package borrows its concepts (no code) and maps them onto Laravel Rust
 | CacheTenancyBootstrapper | wrapped default cache store with prefix |
 | FilesystemTenancyBootstrapper | `tenancy::storage` (⚠️ import swap) |
 | QueueTenancyBootstrapper | context propagation + `tenant_aware` (⚠️ one line) |
-| Database managers | SQLite, PostgreSQL (database / schema), MySQL, MariaDB |
-| Job pipelines on `TenantCreated` | built-in lifecycle, sync or queued |
+| RedisTenancyBootstrapper | `redis` bootstrapper + `bootstrappers::redis::key` (⚠️ wrap keys) |
+| UrlTenancyBootstrapper | `url` bootstrapper + `bootstrappers::url::to` (⚠️ helper) |
+| `TenancyBootstrapper` interface | `Bootstrapper` trait, registered by `BootstrapperKind` |
+| Tenant resolvers, `CachedTenantResolver` | `Resolver` trait per `IdentificationStrategy`, `CachedResolver` |
+| `$onFail` on identification middleware | `on_tenant_not_found` handler |
+| Database managers | `DatabaseManager` per `DatabaseDriver`: SQLite, PostgreSQL (database / schema), MySQL, MariaDB |
+| Job pipelines on `TenantCreated` / `TenantDeleted` | `LifecycleJob` pipelines, sync or queued, extended with `on_create` / `on_delete` |
+| Custom tenant model | `TenantRepository` trait, `CachedTenantRepository` |
 | `tenants:migrate`, `tenants:run`, `tenants:seed`, … | same names |
 | `BelongsToTenant` global scope | `BelongsToTenant` trait + hooks + `.scope()` (⚠️ no global scopes in Laravel Rust) |
 | User impersonation | tokens ✅, login in your handler ⚠️ |

@@ -40,6 +40,7 @@ names, so a Rust service and a Go service can share one tenant registry.
 - [Features](#features)
 - [Testing](#testing)
 - [Configuration](#configuration)
+- [Architecture & extending](#architecture--extending)
 - [Feature matrix (vs. stancl/tenancy)](#feature-matrix)
 - [Roadmap](#roadmap)
 
@@ -181,11 +182,29 @@ Middleware: `InitializeTenancyBy{Domain,Subdomain,DomainOrSubdomain,Path,Request
 `PreventAccessFromCentralDomains`, `PreventAccessFromUnwantedDomains`, `CentralDomainsOnly`,
 `ScopeSessions`. Lookups can be cached in memory with `TENANCY_RESOLVER_CACHE_TTL`.
 
+Each mode is an `IdentificationStrategy` with its own `Resolver`. Replace one with
+`.resolver(IdentificationStrategy::RequestData, MyResolver)`, and answer unknown tenants with
+`.on_tenant_not_found(|error: TenancyError, request: Request| async { .. })` instead of a `404`.
+
 ## Bootstrappers
 
-`TENANCY_BOOTSTRAPPERS=database,cache,filesystem,queue` (all on by default). Add your own by
-implementing `tenancy::Bootstrapper` (`bootstrap` / `revert`) and registering it with
-`.bootstrapper(..)` on the provider.
+Each is a `BootstrapperKind` switched on by name in `TENANCY_BOOTSTRAPPERS`:
+
+| Kind | Default | While a tenant is active |
+| --- | --- | --- |
+| `database` | on | the tenant's connection is the default connection |
+| `cache` | on | keys of the default cache store get the tenant's prefix |
+| `filesystem` | on | `tenancy::storage` disks are rooted in the tenant's directory |
+| `queue` | on | queued work dispatched by the tenant carries it to the worker |
+| `session` | off | database sessions are stored in the tenant's database |
+| `redis` | off | `bootstrappers::redis::key("k")` prefixes direct Redis keys |
+| `log` | off | the tenant's code runs inside a `tracing` span naming the tenant |
+| `url` | off | `bootstrappers::url::to("/path")` builds URLs on the tenant's domain |
+
+Add your own by implementing `tenancy::Bootstrapper`: its `bootstrap` describes the change on a
+`TenantScope` (`use_connection`, `propagate_to_queue`, `instrument`, `keep`), which the package
+applies to exactly the tenant's code. Register it with `.bootstrapper(..)`, or replace a built-in
+one with `.bootstrapper_for(BootstrapperKind::Log, ..)`.
 
 ## Databases
 
@@ -202,7 +221,8 @@ Per-tenant overrides live in the tenant's `data`: `tenancy_db_name`, `tenancy_db
 kept in a bounded LRU (`TENANCY_DB_MAX_TENANT_CONNECTIONS`).
 
 Tenant migrations live in their own directory and only `tenants:migrate` runs them; the central
-`migrate` never does.
+`migrate` never does. Each driver has a `DatabaseManager`; replace one with
+`.database_manager(DatabaseDriver::MySql, MyManager)`.
 
 ## Single-database tenancy
 
@@ -233,6 +253,9 @@ runs it as a queued job). If a step fails, the tenant is removed again.
 Each request or `run` → `InitializingTenancy`, `TenancyInitialized`, `EndingTenancy`, `TenancyEnded`.
 Also: `TenantUpdated`, `TenantMaintenanceModeEnabled/Disabled`, `PendingTenantCreated/Pulled`,
 `RollingBackDatabase`/`DatabaseRolledBack`. Listen with `#[listener]` as for any event.
+
+The database steps are `LifecycleJob`s in a pipeline. Add your own after them with
+`.on_create(CreateStripeCustomer)` and `.on_delete(CancelSubscription)`.
 
 ## Console commands
 
@@ -269,6 +292,9 @@ Common flags: `--tenants=a,b`, `--skip-failing`, `--parallel=N`.
 
 ## Testing
 
+The helpers are behind the `testing` feature: add
+`laravel-rust-multitenancy = { version = "0.1", features = ["testing"] }` to `[dev-dependencies]`.
+
 ```rust
 let tenant = tenancy::testing::create_tenant("acme", &["acme.localhost"]).await?;
 app.get("http://acme.localhost/posts").await.assert_ok();
@@ -292,7 +318,7 @@ curl http://acme.localhost:8000/projects
 | Env | Default | |
 | --- | --- | --- |
 | `TENANCY_CENTRAL_DOMAINS` | `localhost,127.0.0.1` | central hosts |
-| `TENANCY_BOOTSTRAPPERS` | `database,cache,filesystem,queue` | bootstrappers to run |
+| `TENANCY_BOOTSTRAPPERS` | `database,cache,filesystem,queue` | bootstrappers to run (also `session`, `redis`, `log`, `url`) |
 | `TENANCY_DB_PREFIX` / `TENANCY_DB_SUFFIX` | `tenant` / `` (SQLite: `.sqlite`) | tenant database name |
 | `TENANCY_DB_TEMPLATE_CONNECTION` | central | connection tenant databases copy |
 | `TENANCY_POSTGRES_MODE` | `database` | `database` or `schema` |
@@ -311,7 +337,31 @@ curl http://acme.localhost:8000/projects
 | `TENANCY_CACHE_WRAP_DEFAULT` *(Rust)* | `true` | wrap the default cache store |
 | `TENANCY_IMPERSONATION_TTL` *(Rust)* | `60` | token lifetime in seconds |
 
-Every field can also be changed in code: `config.section_mut::<tenancy::TenancyConfig>()`.
+Every field can also be changed in code: `config.section_mut::<tenancy::TenancyConfig>()`. The
+settings that pick from a set are parsed into enums and checked at startup, so a typo stops the
+application with the valid values listed.
+
+## Architecture & extending
+
+One folder per concern, one implementation per file, and every extension point a trait with an
+enum-keyed registry. Everything the package does by default is registered the same way yours is.
+
+| Folder | Extension point | Keyed by | Register with |
+| --- | --- | --- | --- |
+| `identification/` | `Resolver`, `TenantNotFoundHandler` | `IdentificationStrategy` | `.resolver(..)`, `.on_tenant_not_found(..)` |
+| `bootstrappers/` | `Bootstrapper` | `BootstrapperKind` | `.bootstrapper(..)`, `.bootstrapper_for(..)` |
+| `database/` | `DatabaseManager` | `DatabaseDriver` | `.database_manager(..)` |
+| `lifecycle/` | `LifecycleJob` | `LifecycleStep` | `.on_create(..)`, `.on_delete(..)` |
+| `features/` | `Feature` | — | `.feature(..)` |
+| `tenant/` | `TenantRepository`, `IdGenerator` | — | `.repository(..)`, `.id_generator(..)` |
+
+Caching is a decorator: `CachedResolver` (on with `TENANCY_RESOLVER_CACHE_TTL`) and
+`CachedTenantRepository`. Every failure is a `TenancyError` variant with an HTTP status.
+`use tenancy::prelude::*;` brings in the everyday types and every trait.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the folder map and request flow, and the
+[Architecture & extending](https://yousefkadah.github.io/laravel-rust-multitenancy/guide/architecture)
+guide for a recipe per extension point.
 
 ## Feature matrix
 
@@ -323,7 +373,9 @@ data / Origin · ✅ central domains · ✅ `PreventAccessFromCentralDomains`, `
 · ✅ cached resolvers (in-process TTL, invalidated on change) · ✅ early (global) identification ·
 ✅ run / run_for_each / central (⚠️ initialize/end are scoped `run`, Rust has no ambient globals) ·
 ✅ database, cache, queue-context, session, log bootstrappers · ⚠️ filesystem (`tenancy::storage`) ·
-⚠️ redis prefix (only through the cache store) · ✅ SQLite / PostgreSQL / PostgreSQL schema / MySQL /
+⚠️ redis prefix (automatic through the cache store; direct calls wrap keys with `redis::key`) ·
+⚠️ URL bootstrapper (`url::to` for links outside a request) · ✅ custom bootstrappers, resolvers,
+database managers and lifecycle jobs · ✅ SQLite / PostgreSQL / PostgreSQL schema / MySQL /
 MariaDB managers · ✅ per-tenant DB overrides · ✅ lifecycle sync or queued · ✅ full event set ·
 ✅ tenant migrations + seeders · ✅ commands · ⚠️ single-db `BelongsToTenant` (hooks + scope) · ❌
 `BelongsToPrimaryModel` · ⚠️ scoped validation (via the tenant connection; single-db needs explicit

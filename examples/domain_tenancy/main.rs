@@ -1,6 +1,9 @@
 //! A tiny multi-tenant app: a central landing page on `localhost`, and a project list per tenant
 //! on its own domain, such as `acme.localhost`. Nothing in the handlers mentions a tenant.
 //!
+//! It also uses two extension points: a [`LifecycleJob`] that gives every new tenant a first
+//! project, and a not-found handler for hosts that name no tenant.
+//!
 //! ```shell
 //! cargo run --example domain_tenancy --features sqlite -- migrate
 //! cargo run --example domain_tenancy --features sqlite -- tenants:create acme --domain=acme
@@ -9,14 +12,17 @@
 //!
 //! curl http://localhost:8000/
 //! curl http://acme.localhost:8000/projects/add/website
-//! curl http://acme.localhost:8000/projects     # [website]
-//! curl http://beta.localhost:8000/projects     # []  -- beta has its own database
+//! curl http://acme.localhost:8000/projects     # [welcome, website]
+//! curl http://beta.localhost:8000/projects     # [welcome]  -- beta has its own database
+//! curl http://nope.localhost:8000/             # 404: No workspace lives here...
 //! ```
 
 use std::process::ExitCode;
 
+use futures_util::future::BoxFuture;
 use laravel::db;
 use laravel::prelude::*;
+use tenancy::prelude::*;
 
 const BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/domain_tenancy");
 
@@ -29,9 +35,20 @@ fn main() -> ExitCode {
         .with_env("DATABASE_URL", central)
         .with_env("TENANCY_SQLITE_DIRECTORY", format!("{BASE}/storage"))
         .with_providers(|providers| {
-            providers.add(tenancy::TenancyServiceProvider::new().tenant_migrations(
-                laravel::db::migrations!("examples/domain_tenancy/migrations"),
-            ));
+            providers.add(
+                TenancyServiceProvider::new()
+                    .tenant_migrations(laravel::db::migrations!(
+                        "examples/domain_tenancy/migrations"
+                    ))
+                    .on_create(WelcomeProject)
+                    .on_tenant_not_found(|_error: TenancyError, _request: Request| async {
+                        Ok((
+                            StatusCode::NOT_FOUND,
+                            "No workspace lives here. Sign up at http://localhost:8000/",
+                        )
+                            .into_response())
+                    }),
+            );
         })
         .with_routing(|routing, _| {
             routing.web(routes);
@@ -56,7 +73,7 @@ fn routes(route: &mut Router) {
 
     tenancy::routes::tenant(route, |route| {
         route.get("/", async || {
-            format!("Workspace of {}", tenancy::current_id().unwrap_or_default())
+            format!("Workspace of {}", current_id().unwrap_or_default())
         });
         route.get("/projects", projects);
         route.get("/projects/add/{name}", add_project);
@@ -76,4 +93,30 @@ async fn add_project(Params(name): Params<String>) -> laravel::Result<String> {
         .insert()
         .await?;
     Ok(format!("Added {name}"))
+}
+
+/// Runs after a tenant's database is created and migrated: gives it a first project.
+struct WelcomeProject;
+
+impl LifecycleJob for WelcomeProject {
+    fn name(&self) -> &'static str {
+        "welcome_project"
+    }
+
+    fn run<'a>(
+        &'a self,
+        tenancy: &'a Tenancy,
+        tenant: &'a Tenant,
+    ) -> BoxFuture<'a, laravel::Result<()>> {
+        Box::pin(async move {
+            tenancy
+                .run(tenant, async {
+                    db::query!("INSERT INTO projects (name) VALUES ('welcome')")
+                        .insert()
+                        .await
+                })
+                .await??;
+            Ok(())
+        })
+    }
 }

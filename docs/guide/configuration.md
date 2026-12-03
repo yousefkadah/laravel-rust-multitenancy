@@ -9,12 +9,32 @@ Application::configure().with_config(|config, _| {
 });
 ```
 
+## Typed values and validation
+
+The settings are strings in the environment, but the package reads the ones that pick from a set
+into enums, which do the parsing (case-insensitive, `-` and `_` alike):
+
+| Setting | Enum | Accessor |
+| --- | --- | --- |
+| `TENANCY_IDENTIFICATION` | `IdentificationStrategy` (`manual` → `None`) | `config.identification()?` |
+| `TENANCY_BOOTSTRAPPERS` | `BootstrapperKind`, one per entry | `config.bootstrapper_kinds()?`, `config.bootstraps(kind)` |
+| `TENANCY_POSTGRES_MODE` | `PostgresMode` | `config.postgres_mode()?` |
+| `TENANCY_QUEUE_LIFECYCLE` | `ExecutionMode` | `config.lifecycle_mode()` |
+| `TENANCY_*_DATABASE` | `LifecycleStep` | `config.runs(step)` |
+
+The provider calls `TenancyConfig::validate()` at startup, so a typo stops the application with
+the setting, the bad value and the valid values:
+
+```text
+TENANCY_BOOTSTRAPPERS `cahce` isn't one of: database, cache, filesystem, queue, session, redis, log, url
+```
+
 ## Shared contract
 
 | Env | Default | Meaning |
 | --- | --- | --- |
 | `TENANCY_CENTRAL_DOMAINS` | `localhost,127.0.0.1` | comma list of central hosts |
-| `TENANCY_BOOTSTRAPPERS` | `database,cache,filesystem,queue` | bootstrappers to run |
+| `TENANCY_BOOTSTRAPPERS` | `database,cache,filesystem,queue` | bootstrappers to run; also `session`, `redis`, `log`, `url` |
 | `TENANCY_DB_PREFIX` | `tenant` | tenant database name prefix |
 | `TENANCY_DB_SUFFIX` | `` (SQLite: `.sqlite`) | tenant database name suffix |
 | `TENANCY_DB_TEMPLATE_CONNECTION` | `` (central) | connection tenant databases copy |

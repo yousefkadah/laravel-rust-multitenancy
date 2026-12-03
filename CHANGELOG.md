@@ -17,14 +17,23 @@ First release, for Laravel Rust 0.1.4.
 - Identification by domain, subdomain, domain-or-subdomain, path, request data and `Origin`, as
   global middleware by default; route helpers `routes::central`, `tenant`, `tenant_path`,
   `universal`.
-- Bootstrappers: database (SQLite files, PostgreSQL databases or schemas, MySQL/MariaDB
-  databases), cache (wrapped default store), filesystem (`tenancy::storage`), queue (context
-  propagation and `tenant_aware` job middleware), sessions and logs; custom `Bootstrapper`s.
-- Lifecycle with every shared event, sync or queued; tenant migrations and seeders.
+- Bootstrappers, switched on by `BootstrapperKind`: database (SQLite files, PostgreSQL databases
+  or schemas, MySQL/MariaDB databases), cache (wrapped default store), filesystem
+  (`tenancy::storage`), queue (context propagation and `tenant_aware` job middleware), session
+  (database sessions in the tenant database), redis (`redis::key`), log (`tracing` span) and url
+  (`url::to`).
+- Lifecycle pipelines with every shared event, sync or queued; tenant migrations and seeders.
+- Extension points, each a trait with an enum-keyed registry: `Resolver` (by
+  `IdentificationStrategy`, with the `CachedResolver` decorator), `TenantNotFoundHandler`,
+  `Bootstrapper` (by `BootstrapperKind`), `DatabaseManager` (by `DatabaseDriver`),
+  `LifecycleJob` (`on_create`, `on_delete`), `Feature`, `TenantRepository` (with the
+  `CachedTenantRepository` decorator) and `IdGenerator`.
+- `TenancyError` for every failure, with an HTTP status; settings validated at startup.
+- `tenancy::prelude`, `ARCHITECTURE.md` and an "Architecture & extending" guide.
 - Commands: `tenancy:install`, `tenants:list`, `create`, `delete`, `migrate`, `migrate-fresh`,
   `rollback`, `seed`, `run`, `down`, `up`, `pending-create`, `pending-clear`, `domains`.
 - Maintenance mode, pending tenants, tenant assets, impersonation tokens, tenant settings,
-  single-database helpers and testing helpers.
+  single-database helpers, and testing helpers behind the `testing` feature.
 - Documentation site (VitePress).
 
 [0.1.0]: https://github.com/yousefkadah/laravel-rust-multitenancy/releases/tag/v0.1.0

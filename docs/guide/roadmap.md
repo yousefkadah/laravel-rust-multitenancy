@@ -12,8 +12,10 @@
 ## 0.1.0 — 2026-12-03
 
 First release, for Laravel Rust 0.1.4: tenants and domains, six identification modes, database /
-cache / filesystem / queue / session / log bootstrappers, SQLite / PostgreSQL / MySQL / MariaDB
-managers, the lifecycle and every shared event, all `tenants:*` commands, maintenance mode,
-pending tenants, tenant assets, impersonation tokens, single-database helpers and testing helpers.
+cache / filesystem / queue / session / redis / log / url bootstrappers, SQLite / PostgreSQL / MySQL
+/ MariaDB managers, the lifecycle and every shared event, all `tenants:*` commands, maintenance
+mode, pending tenants, tenant assets, impersonation tokens, single-database helpers and testing
+helpers. Every part is a trait with an enum-keyed registry: see
+[Architecture & extending](./architecture).
 
 See [CHANGELOG.md](https://github.com/yousefkadah/laravel-rust-multitenancy/blob/main/CHANGELOG.md).
