@@ -1,6 +1,8 @@
-//! Tenants and their domains, as stored in the central `tenants` and `domains` tables.
+//! The tenant model, as stored in the central `tenants` table.
 
-use laravel::db::{self, AnyRow};
+use std::fmt;
+
+use laravel::db::AnyRow;
 use laravel::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -26,6 +28,37 @@ pub mod keys {
     pub const PENDING_SINCE: &str = "tenancy_pending_since";
     /// Set while the tenant is in maintenance mode.
     pub const MAINTENANCE: &str = "tenancy_maintenance";
+}
+
+/// What state a tenant is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TenantStatus {
+    /// Serving requests.
+    Active,
+    /// Waiting in the pending pool for a sign-up to claim it.
+    Pending,
+    /// In maintenance mode: requests get a `503`.
+    Maintenance,
+}
+
+impl TenantStatus {
+    /// The status as it's shown, such as `active`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Pending => "pending",
+            Self::Maintenance => "maintenance",
+        }
+    }
+}
+
+impl fmt::Display for TenantStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// A tenant: one customer of a multi-tenant application.
@@ -105,6 +138,18 @@ impl Tenant {
             .is_some_and(|value| !value.is_null())
     }
 
+    /// Whether the tenant is active, pending or in maintenance mode.
+    #[must_use]
+    pub fn status(&self) -> TenantStatus {
+        if self.is_pending() {
+            TenantStatus::Pending
+        } else if self.is_down() {
+            TenantStatus::Maintenance
+        } else {
+            TenantStatus::Active
+        }
+    }
+
     /// Whether the package should create and delete this tenant's database.
     #[must_use]
     pub fn manages_database(&self) -> bool {
@@ -129,18 +174,6 @@ impl Tenant {
     }
 }
 
-/// A domain that identifies a tenant: a full hostname such as `acme.com`, or a bare subdomain
-/// label such as `acme` (matched as `acme.<central domain>`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, db::FromRow)]
-pub struct Domain {
-    /// The domain's row ID.
-    pub id: i64,
-    /// The hostname or subdomain label, lowercase.
-    pub domain: String,
-    /// The tenant the domain belongs to.
-    pub tenant_id: String,
-}
-
 /// Check that a tenant ID is safe to use in database, schema, file and cache names.
 ///
 /// IDs may contain ASCII letters, digits, `_` and `-`, and be 1 to 48 characters long.
@@ -161,18 +194,10 @@ pub fn validate_id(id: &str) -> Result<(), TenancyError> {
     }
 }
 
-/// Normalize a domain for storage and lookup: trimmed, lowercase, without a port or trailing dot.
-#[must_use]
-pub fn normalize_domain(domain: &str) -> String {
-    crate::config::strip_port(domain.trim())
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
-}
-
-/// A new lowercase UUIDv7 tenant ID.
-#[must_use]
-pub fn generate_id() -> String {
-    uuid::Uuid::now_v7().to_string()
+/// The current time, truncated to whole seconds so it reads back the same from every database.
+pub(crate) fn now() -> Timestamp {
+    let now = laravel::now().timestamp();
+    Timestamp::from_second(now.as_second()).unwrap_or(now)
 }
 
 #[cfg(test)]
@@ -183,16 +208,10 @@ mod tests {
     fn ids_are_validated() {
         assert!(validate_id("acme").is_ok());
         assert!(validate_id("acme_2-b").is_ok());
-        assert!(validate_id(&generate_id()).is_ok());
+        assert!(validate_id(&uuid::Uuid::now_v7().to_string()).is_ok());
         for bad in ["", "a b", "a;drop", "acme.com", "ü", &"x".repeat(49)] {
             assert!(validate_id(bad).is_err(), "{bad} should be invalid");
         }
-    }
-
-    #[test]
-    fn domains_are_normalized() {
-        assert_eq!(normalize_domain(" Acme.COM:8080 "), "acme.com");
-        assert_eq!(normalize_domain("acme.com."), "acme.com");
     }
 
     #[test]
@@ -205,5 +224,8 @@ mod tests {
         tenant.set(keys::CREATE_DATABASE, false);
         assert!(!tenant.manages_database());
         assert!(!tenant.is_pending() && !tenant.is_down());
+        assert_eq!(tenant.status(), TenantStatus::Active);
+        tenant.set(keys::MAINTENANCE, serde_json::json!({}));
+        assert_eq!(tenant.status(), TenantStatus::Maintenance);
     }
 }

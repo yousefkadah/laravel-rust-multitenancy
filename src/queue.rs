@@ -43,7 +43,7 @@ use laravel::queue::{Next, Queueable, job, middleware};
 /// Fails when the tenant no longer exists, or when the job fails.
 #[middleware]
 pub async fn tenant_aware(next: Next) -> laravel::Result<()> {
-    let Some(snapshot) = crate::context::current() else {
+    let Some(snapshot) = crate::tenant::context::current() else {
         return next.run().await;
     };
     // The `sync` connection runs jobs inside the dispatching task, where the tenant may still be

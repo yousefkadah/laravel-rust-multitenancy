@@ -1,20 +1,18 @@
 //! The tenancy service: find, create and delete tenants, and run code as one.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use laravel::db::{self, AnyConnection};
+use laravel::db;
 use laravel::event;
-use laravel::time::Timestamp;
 use laravel_db::db::migrations::{Migrations, Migrator};
 use serde_json::{Map, Value, json};
 
 use crate::bootstrap::Bootstrapper;
 use crate::config::TenancyConfig;
-use crate::context;
 use crate::database::{TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
 use crate::events::{
@@ -24,7 +22,12 @@ use crate::events::{
     TenancyInitialized, TenantCreated, TenantCreating, TenantDeleted, TenantDeleting,
     TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantUpdated,
 };
-use crate::tenant::{Domain, Tenant, generate_id, keys, normalize_domain, validate_id};
+use crate::support::TtlCache;
+use crate::tenant::context;
+use crate::tenant::{
+    Domain, IdGenerator, Tenant, TenantRepository, keys, normalize_domain, now, validate_domain,
+    validate_id,
+};
 
 /// A tenant seeder: an async function that fills a tenant's fresh database, such as a
 /// `#[seeder]` function.
@@ -53,8 +56,10 @@ pub struct Tenancy {
 struct Inner {
     config: TenancyConfig,
     central: String,
+    repository: Arc<dyn TenantRepository>,
+    ids: Arc<dyn IdGenerator>,
     connections: TenantConnections,
-    lookups: Mutex<HashMap<String, (Option<Tenant>, Instant)>>,
+    lookups: TtlCache<Option<Tenant>>,
     migrations: Migrations,
     seeder: Option<SeederFn>,
     bootstrappers: Vec<Arc<dyn Bootstrapper>>,
@@ -143,27 +148,40 @@ pub struct DownOptions {
     pub retry: Option<u64>,
 }
 
+/// What the [provider](crate::TenancyServiceProvider) builds the service from.
+pub(crate) struct Parts {
+    pub config: TenancyConfig,
+    pub central: String,
+    pub repository: Arc<dyn TenantRepository>,
+    pub ids: Arc<dyn IdGenerator>,
+    pub migrations: Migrations,
+    pub seeder: Option<SeederFn>,
+    pub bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+}
+
 impl Tenancy {
-    /// Build the service. The [provider](crate::TenancyServiceProvider) does this for you.
-    #[must_use]
-    pub fn new(
-        config: TenancyConfig,
-        central: String,
-        migrations: Migrations,
-        seeder: Option<SeederFn>,
-        bootstrappers: Vec<Arc<dyn Bootstrapper>>,
-    ) -> Self {
+    /// Build the service. The [provider](crate::TenancyServiceProvider) does this.
+    pub(crate) fn new(parts: Parts) -> Self {
+        let lookups = TtlCache::new(Duration::from_secs(parts.config.resolver_cache_ttl));
         Self {
             inner: Arc::new(Inner {
-                config,
-                central,
+                config: parts.config,
+                central: parts.central,
+                repository: parts.repository,
+                ids: parts.ids,
                 connections: TenantConnections::default(),
-                lookups: Mutex::default(),
-                migrations,
-                seeder,
-                bootstrappers,
+                lookups,
+                migrations: parts.migrations,
+                seeder: parts.seeder,
+                bootstrappers: parts.bootstrappers,
             }),
         }
+    }
+
+    /// Where tenants and domains are stored.
+    #[must_use]
+    pub fn repository(&self) -> &dyn TenantRepository {
+        &*self.inner.repository
     }
 
     /// The package's settings.
@@ -191,10 +209,6 @@ impl Tenancy {
         &self.inner.migrations
     }
 
-    fn central_db(&self) -> laravel::Result<AnyConnection> {
-        db::connection(&self.inner.central)
-    }
-
     // ---------------------------------------------------------------- finding tenants
 
     /// Find a tenant by ID, pending tenants included.
@@ -206,15 +220,7 @@ impl Tenancy {
         if validate_id(id).is_err() {
             return Ok(None);
         }
-        let central = self.central_db()?;
-        let row = db::query!(
-            central,
-            "SELECT id, data, created_at, updated_at FROM tenants WHERE id = {id}"
-        )
-        .use_write_connection()
-        .select_one()
-        .await?;
-        row.as_ref().map(Tenant::from_row).transpose()
+        self.inner.repository.find(id).await
     }
 
     /// Find a tenant by ID, or fail with [`TenancyError::TenantNotFound`] (a `404`).
@@ -277,15 +283,7 @@ impl Tenancy {
     ///
     /// Fails when the central database can't be read.
     pub async fn all_with_pending(&self) -> laravel::Result<Vec<Tenant>> {
-        let central = self.central_db()?;
-        let rows = db::query!(
-            central,
-            "SELECT id, data, created_at, updated_at FROM tenants ORDER BY created_at, id"
-        )
-        .use_write_connection()
-        .select()
-        .await?;
-        rows.iter().map(Tenant::from_row).collect()
+        self.inner.repository.all().await
     }
 
     /// The tenants with the given IDs, or every tenant when `ids` is empty.
@@ -310,14 +308,7 @@ impl Tenancy {
     ///
     /// Fails when the central database can't be read.
     pub async fn domains(&self, tenant_id: &str) -> laravel::Result<Vec<Domain>> {
-        let central = self.central_db()?;
-        db::query!(
-            central,
-            "SELECT id, domain, tenant_id FROM domains WHERE tenant_id = {tenant_id} ORDER BY id"
-        )
-        .use_write_connection()
-        .select_as::<Domain>()
-        .await
+        self.inner.repository.domains(Some(tenant_id)).await
     }
 
     /// Every domain of every tenant.
@@ -326,14 +317,7 @@ impl Tenancy {
     ///
     /// Fails when the central database can't be read.
     pub async fn all_domains(&self) -> laravel::Result<Vec<Domain>> {
-        let central = self.central_db()?;
-        db::query!(
-            central,
-            "SELECT id, domain, tenant_id FROM domains ORDER BY tenant_id, id"
-        )
-        .use_write_connection()
-        .select_as::<Domain>()
-        .await
+        self.inner.repository.domains(None).await
     }
 
     /// Find the tenant a domain belongs to. `domain` is a full hostname or a subdomain label, as
@@ -350,59 +334,24 @@ impl Tenancy {
         if let Some(found) = self.cached(&key) {
             return Ok(found);
         }
-        let central = self.central_db()?;
-        let row = db::query!(
-            central,
-            "SELECT tenants.id, tenants.data, tenants.created_at, tenants.updated_at FROM domains \
-             INNER JOIN tenants ON tenants.id = domains.tenant_id WHERE domains.domain = {domain}"
-        )
-        .select_one()
-        .await?;
-        let found = row.as_ref().map(Tenant::from_row).transpose()?;
+        let found = self.inner.repository.find_by_domain(&domain).await?;
         self.remember(key, found.clone());
         Ok(found)
     }
 
     fn cached(&self, key: &str) -> Option<Option<Tenant>> {
-        if self.inner.config.resolver_cache_ttl == 0 {
-            return None;
-        }
-        let lookups = self
-            .inner
-            .lookups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        lookups
-            .get(key)
-            .filter(|(_, expires)| *expires > Instant::now())
-            .map(|(tenant, _)| tenant.clone())
+        self.inner.lookups.get(key)
     }
 
     fn remember(&self, key: String, tenant: Option<Tenant>) {
-        let ttl = self.inner.config.resolver_cache_ttl;
-        if ttl == 0 {
-            return;
-        }
-        let mut lookups = self
-            .inner
-            .lookups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if lookups.len() > 10_000 {
-            let now = Instant::now();
-            lookups.retain(|_, (_, expires)| *expires > now);
-        }
-        lookups.insert(key, (tenant, Instant::now() + Duration::from_secs(ttl)));
+        self.inner.lookups.put(key, tenant);
     }
 
     /// Forget every cached lookup. Creating, updating and deleting tenants and domains does this
     /// for you, in this process.
     pub fn forget_lookups(&self) {
-        self.inner
-            .lookups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.inner.lookups.clear();
+        self.inner.repository.flush();
     }
 
     // ---------------------------------------------------------------- creating and changing tenants
@@ -450,7 +399,7 @@ impl Tenancy {
         data: Map<String, Value>,
         domains: &[String],
     ) -> laravel::Result<Tenant> {
-        let id = id.unwrap_or_else(generate_id);
+        let id = id.unwrap_or_else(|| self.inner.ids.generate());
         validate_id(&id)?;
         let domains: Vec<String> = domains
             .iter()
@@ -463,7 +412,7 @@ impl Tenancy {
             return Err(TenancyError::TenantExists(id).into());
         }
         for domain in &domains {
-            if self.find_by_domain_uncached(domain).await?.is_some() {
+            if self.inner.repository.find_domain(domain).await?.is_some() {
                 return Err(TenancyError::DomainTaken(domain.clone()).into());
             }
         }
@@ -479,23 +428,7 @@ impl Tenancy {
         })
         .await?;
 
-        let central = self.central_db()?;
-        let created = central
-            .transaction(async |_| {
-                let (id, data) = (&tenant.id, Value::Object(tenant.data.clone()));
-                db::query!(
-                    central,
-                    "INSERT INTO tenants (id, data, created_at, updated_at) VALUES ({id}, {data}, {now}, {now})"
-                )
-                .insert()
-                .await?;
-                let mut created = Vec::new();
-                for domain in &domains {
-                    created.push(self.insert_domain(&central, id, domain).await?);
-                }
-                Ok(created)
-            })
-            .await?;
+        let created = self.inner.repository.insert(&tenant, &domains).await?;
 
         self.forget_lookups();
         event::dispatch(TenantCreated {
@@ -508,40 +441,6 @@ impl Tenancy {
         Ok(tenant)
     }
 
-    async fn insert_domain(
-        &self,
-        central: &AnyConnection,
-        tenant_id: &str,
-        domain: &str,
-    ) -> laravel::Result<Domain> {
-        let now = now();
-        db::query!(
-            central,
-            "INSERT INTO domains (domain, tenant_id, created_at, updated_at) VALUES ({domain}, {tenant_id}, {now}, {now})"
-        )
-        .insert()
-        .await?;
-        db::query!(
-            central,
-            "SELECT id, domain, tenant_id FROM domains WHERE domain = {domain}"
-        )
-        .use_write_connection()
-        .select_one_as::<Domain>()
-        .await?
-        .ok_or_else(|| laravel::Error::msg(format!("the domain `{domain}` wasn't stored")))
-    }
-
-    async fn find_by_domain_uncached(&self, domain: &str) -> laravel::Result<Option<Domain>> {
-        let central = self.central_db()?;
-        db::query!(
-            central,
-            "SELECT id, domain, tenant_id FROM domains WHERE domain = {domain}"
-        )
-        .use_write_connection()
-        .select_one_as::<Domain>()
-        .await
-    }
-
     /// Save a tenant's attributes.
     ///
     /// # Errors
@@ -549,17 +448,8 @@ impl Tenancy {
     /// Fails when the tenant doesn't exist or the central database can't be written.
     pub async fn update(&self, tenant: &Tenant) -> laravel::Result<Tenant> {
         let mut tenant = tenant.clone();
-        let now = now();
-        tenant.updated_at = Some(now);
-        let (id, data) = (&tenant.id, Value::Object(tenant.data.clone()));
-        let central = self.central_db()?;
-        let updated = db::query!(
-            central,
-            "UPDATE tenants SET data = {data}, updated_at = {now} WHERE id = {id}"
-        )
-        .update()
-        .await?;
-        if updated == 0 {
+        tenant.updated_at = Some(now());
+        if !self.inner.repository.update(&tenant).await? {
             return Err(TenancyError::TenantNotFound(tenant.id).into());
         }
         self.forget_lookups();
@@ -590,20 +480,7 @@ impl Tenancy {
 
     /// Delete the tenant's domains and row, without touching its database.
     async fn remove(&self, tenant: &Tenant) -> laravel::Result<()> {
-        let domains = self.domains(&tenant.id).await?;
-        let central = self.central_db()?;
-        let id = &tenant.id;
-        central
-            .transaction(async |_| {
-                db::query!(central, "DELETE FROM domains WHERE tenant_id = {id}")
-                    .delete()
-                    .await?;
-                db::query!(central, "DELETE FROM tenants WHERE id = {id}")
-                    .delete()
-                    .await?;
-                Ok(())
-            })
-            .await?;
+        let domains = self.inner.repository.delete(&tenant.id).await?;
         self.forget_lookups();
         for domain in domains {
             event::dispatch(DomainDeleted { domain }).await?;
@@ -620,11 +497,14 @@ impl Tenancy {
         let tenant = self.find_or_fail(tenant_id).await?;
         let domain = normalize_domain(domain);
         validate_domain(&domain)?;
-        if self.find_by_domain_uncached(&domain).await?.is_some() {
+        if self.inner.repository.find_domain(&domain).await?.is_some() {
             return Err(TenancyError::DomainTaken(domain).into());
         }
-        let central = self.central_db()?;
-        let created = self.insert_domain(&central, &tenant.id, &domain).await?;
+        let created = self
+            .inner
+            .repository
+            .add_domain(&tenant.id, &domain)
+            .await?;
         self.forget_lookups();
         event::dispatch(DomainCreated {
             domain: created.clone(),
@@ -640,13 +520,9 @@ impl Tenancy {
     /// Fails when the central database can't be written.
     pub async fn remove_domain(&self, domain: &str) -> laravel::Result<bool> {
         let domain = normalize_domain(domain);
-        let Some(found) = self.find_by_domain_uncached(&domain).await? else {
+        let Some(found) = self.inner.repository.remove_domain(&domain).await? else {
             return Ok(false);
         };
-        let central = self.central_db()?;
-        db::query!(central, "DELETE FROM domains WHERE domain = {domain}")
-            .delete()
-            .await?;
         self.forget_lookups();
         event::dispatch(DomainDeleted { domain: found }).await?;
         Ok(true)
@@ -1061,7 +937,7 @@ impl Tenancy {
             .collect();
         for domain in &domains {
             validate_domain(domain)?;
-            if self.find_by_domain_uncached(domain).await?.is_some() {
+            if self.inner.repository.find_domain(domain).await?.is_some() {
                 return Err(TenancyError::DomainTaken(domain.clone()).into());
             }
         }
@@ -1084,9 +960,8 @@ impl Tenancy {
                 tenant.forget(keys::PENDING_SINCE);
                 tenant.data.extend(data.clone());
                 let tenant = self.update(&tenant).await?;
-                let central = self.central_db()?;
                 for domain in &domains {
-                    let created = self.insert_domain(&central, &tenant.id, domain).await?;
+                    let created = self.inner.repository.add_domain(&tenant.id, domain).await?;
                     event::dispatch(DomainCreated { domain: created }).await?;
                 }
                 self.forget_lookups();
@@ -1130,43 +1005,9 @@ async fn revert(booted: &[Arc<dyn Bootstrapper>], tenant: &Tenant) {
     }
 }
 
-/// The current time, truncated to whole seconds so it reads back the same from every database.
-fn now() -> Timestamp {
-    let now = laravel::now().timestamp();
-    Timestamp::from_second(now.as_second()).unwrap_or(now)
-}
-
-/// Check a domain or subdomain label before storing it.
-fn validate_domain(domain: &str) -> Result<(), TenancyError> {
-    let valid = !domain.is_empty()
-        && domain.len() <= 253
-        && domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(TenancyError::InvalidIdentifier(domain.to_owned()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn domains_are_validated() {
-        assert!(validate_domain("acme.com").is_ok());
-        assert!(validate_domain("acme").is_ok());
-        assert!(validate_domain("a-b.example.co.uk").is_ok());
-        for bad in ["", "acme..com", "acme com", "acme.com/x", "a;b"] {
-            assert!(validate_domain(bad).is_err(), "{bad} should be invalid");
-        }
-    }
 
     #[test]
     fn new_tenants_build_up() {

@@ -12,7 +12,11 @@ use crate::bootstrap::Bootstrapper;
 use crate::cache::{STORE, TenantCacheSettings, TenantStore};
 use crate::config::TenancyConfig;
 use crate::identification::{IdentifyTenant, ScopeSessions};
-use crate::tenancy::{SeederFn, Tenancy};
+use crate::tenancy::{Parts, SeederFn, Tenancy};
+use crate::tenant::{DatabaseTenantRepository, IdGenerator, TenantRepository, UuidV7Generator};
+
+/// Builds the tenant repository from the central connection's name.
+type RepositoryFactory = Arc<dyn Fn(&str) -> Arc<dyn TenantRepository> + Send + Sync>;
 
 /// The environment variable `tenants:run` sets in the child process it starts, naming the tenant
 /// the whole process runs as.
@@ -31,11 +35,25 @@ pub const RUN_TENANT_ENV: &str = "TENANCY_RUN_TENANT";
 ///     );
 /// });
 /// ```
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TenancyServiceProvider {
     migrations: Migrations,
     seeder: Option<SeederFn>,
     bootstrappers: Vec<Arc<dyn Bootstrapper>>,
+    repository: RepositoryFactory,
+    ids: Arc<dyn IdGenerator>,
+}
+
+impl Default for TenancyServiceProvider {
+    fn default() -> Self {
+        Self {
+            migrations: Migrations::default(),
+            seeder: None,
+            bootstrappers: Vec::new(),
+            repository: Arc::new(|central| Arc::new(DatabaseTenantRepository::new(central))),
+            ids: Arc::new(UuidV7Generator),
+        }
+    }
 }
 
 impl std::fmt::Debug for TenancyServiceProvider {
@@ -79,6 +97,26 @@ impl TenancyServiceProvider {
         Fut: Future<Output = laravel::Result<()>> + Send + 'static,
     {
         self.seeder = Some(Arc::new(move || Box::pin(seeder())));
+        self
+    }
+
+    /// Store tenants somewhere else than the central `tenants` and `domains` tables, or wrap the
+    /// default in a [`CachedTenantRepository`](crate::tenant::CachedTenantRepository). The
+    /// closure gets the central connection's name.
+    #[must_use]
+    pub fn repository<R, F>(mut self, factory: F) -> Self
+    where
+        R: TenantRepository,
+        F: Fn(&str) -> R + Send + Sync + 'static,
+    {
+        self.repository = Arc::new(move |central| Arc::new(factory(central)));
+        self
+    }
+
+    /// Generate IDs for tenants created without one with `generator` instead of UUIDv7.
+    #[must_use]
+    pub fn id_generator(mut self, generator: impl IdGenerator) -> Self {
+        self.ids = Arc::new(generator);
         self
     }
 
@@ -161,13 +199,15 @@ impl ServiceProvider for TenancyServiceProvider {
                 let config = app.config();
                 let tenancy = config.section::<TenancyConfig>().clone();
                 let central = central_name(&tenancy, config);
-                Ok(Tenancy::new(
-                    tenancy,
+                Ok(Tenancy::new(Parts {
+                    repository: (provider.repository)(&central),
+                    ids: Arc::clone(&provider.ids),
+                    config: tenancy,
                     central,
-                    provider.migrations.clone(),
-                    provider.seeder.clone(),
-                    provider.bootstrappers.clone(),
-                ))
+                    migrations: provider.migrations.clone(),
+                    seeder: provider.seeder.clone(),
+                    bootstrappers: provider.bootstrappers.clone(),
+                }))
             }
         });
 
@@ -216,7 +256,7 @@ impl ServiceProvider for TenancyServiceProvider {
                 manager.add_connection(database.connection.clone(), database.config.clone());
                 manager.set_default_connection(database.connection.clone());
             }
-            crate::context::set_process_tenant(tenant);
+            crate::tenant::context::set_process_tenant(tenant);
         }
         Ok(())
     }

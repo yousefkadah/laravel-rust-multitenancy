@@ -56,7 +56,7 @@ pub trait BelongsToTenant: Model {
 
 /// Filter a query to the active tenant's rows. Use it with `Model::query().scope(scope)`.
 pub fn scope<M: BelongsToTenant>(query: Builder<M>) -> Builder<M> {
-    match crate::context::current_id() {
+    match crate::tenant::context::current_id() {
         Some(id) => query.filter(M::tenant_column().eq(id)),
         None => query,
     }
@@ -69,7 +69,7 @@ pub fn scope<M: BelongsToTenant>(query: Builder<M>) -> Builder<M> {
 ///
 /// Fails with a `403` when the draft names another tenant than the active one.
 pub fn fill<M: BelongsToTenant>(draft: &mut Draft<M>) -> laravel::Result<()> {
-    let Some(id) = crate::context::current_id() else {
+    let Some(id) = crate::tenant::context::current_id() else {
         return Ok(());
     };
     match draft.get(M::tenant_column()) {
@@ -91,7 +91,7 @@ pub fn fill<M: BelongsToTenant>(draft: &mut Draft<M>) -> laravel::Result<()> {
 ///
 /// Fails with [`TenancyError::TenantNotFound`] (a `404`) when the model belongs to another tenant.
 pub fn guard<M: BelongsToTenant>(model: &M) -> laravel::Result<()> {
-    let Some(id) = crate::context::current_id() else {
+    let Some(id) = crate::tenant::context::current_id() else {
         return Ok(());
     };
     let owner = M::tenant_column().get(model);
@@ -105,5 +105,5 @@ pub fn guard<M: BelongsToTenant>(model: &M) -> laravel::Result<()> {
 /// Whether a model belongs to the active tenant. Always `true` in the central application.
 #[must_use]
 pub fn owns<M: BelongsToTenant>(model: &M) -> bool {
-    crate::context::current_id().is_none_or(|id| M::tenant_column().get(model) == &id)
+    crate::tenant::context::current_id().is_none_or(|id| M::tenant_column().get(model) == &id)
 }

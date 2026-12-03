@@ -55,7 +55,7 @@ impl fmt::Debug for TenantStore {
 /// `cache` bootstrapper is off.
 #[must_use]
 pub fn prefix() -> Option<String> {
-    let tenant = crate::context::current()?;
+    let tenant = crate::tenant::context::current()?;
     let config = laravel::config();
     let config = config.get::<TenancyConfig>()?;
     config

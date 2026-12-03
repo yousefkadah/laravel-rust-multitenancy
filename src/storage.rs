@@ -41,7 +41,7 @@ fn built() -> &'static Disks {
 ///
 /// Fails when the disk isn't defined.
 pub fn disk(name: &str) -> laravel::Result<Disk> {
-    let Some(tenant) = crate::context::current() else {
+    let Some(tenant) = crate::tenant::context::current() else {
         return storage::disk(name);
     };
     let app = laravel::config();
@@ -104,7 +104,7 @@ fn root_for(local: &LocalDisk, suffix: &str) -> PathBuf {
 /// application's base path, or `None` when the disk isn't scoped.
 #[must_use]
 pub fn root(name: &str) -> Option<PathBuf> {
-    let tenant = crate::context::current()?;
+    let tenant = crate::tenant::context::current()?;
     let app = laravel::config();
     let config = app.get::<TenancyConfig>()?;
     let Some(DiskConfig::Local(local)) = app.filesystems.disks.get(name) else {
@@ -117,7 +117,7 @@ pub fn root(name: &str) -> Option<PathBuf> {
 /// doesn't scope, such as S3. Unchanged in the central application.
 #[must_use]
 pub fn path(path: &str) -> String {
-    let Some(tenant) = crate::context::current() else {
+    let Some(tenant) = crate::tenant::context::current() else {
         return path.to_owned();
     };
     let suffix = laravel::config().get::<TenancyConfig>().map_or_else(

@@ -46,6 +46,11 @@ pub enum TenancyError {
     #[status(409)]
     TenantExists(String),
 
+    /// A domain or subdomain label that isn't a valid hostname.
+    #[error("`{0}` isn't a valid domain")]
+    #[status(422)]
+    InvalidDomain(String),
+
     /// The domain already belongs to a tenant.
     #[error("the domain `{0}` already belongs to a tenant")]
     #[status(409)]

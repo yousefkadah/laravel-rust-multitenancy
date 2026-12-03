@@ -15,6 +15,8 @@
 
 use laravel::config::Section;
 
+use crate::support::strip_port;
+
 /// How a request finds its tenant.
 ///
 /// The domain-based modes and request data run as a *global* middleware, before the session
@@ -245,16 +247,6 @@ impl TenancyConfig {
     pub fn filesystem_suffix_for(&self, tenant_id: &str) -> String {
         self.filesystem_suffix.replace("%tenant%", tenant_id)
     }
-}
-
-/// `host` without a `:port`, keeping bracketed IPv6 addresses whole.
-pub(crate) fn strip_port(host: &str) -> &str {
-    if host.starts_with('[') {
-        return host
-            .split_once(']')
-            .map_or(host, |(ip, _)| &host[..=ip.len()]);
-    }
-    host.split(':').next().unwrap_or(host)
 }
 
 #[cfg(test)]

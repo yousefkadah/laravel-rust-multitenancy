@@ -24,7 +24,6 @@ pub mod bootstrap;
 pub mod cache;
 pub mod commands;
 pub mod config;
-pub mod context;
 pub mod database;
 pub mod error;
 pub mod events;
@@ -35,16 +34,17 @@ pub mod queue;
 pub mod routes;
 pub mod single_db;
 pub mod storage;
+pub(crate) mod support;
 pub mod tenancy;
 pub mod tenant;
 pub mod testing;
 
 pub use crate::bootstrap::Bootstrapper;
 pub use crate::config::{Identification, TenancyConfig};
-pub use crate::context::{current, current_id, initialized};
 pub use crate::error::TenancyError;
 pub use crate::provider::TenancyServiceProvider;
 pub use crate::tenancy::{DownOptions, NewTenant, Tenancy};
+pub use crate::tenant::context::{current, current_id, initialized};
 pub use crate::tenant::{Domain, Tenant};
 
 /// The [`Tenancy`] service of the running application.

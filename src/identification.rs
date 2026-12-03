@@ -251,7 +251,7 @@ async fn initialize_by(
     request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
-    if crate::context::current().is_some() {
+    if crate::tenant::context::current().is_some() {
         return Ok(next.run(request).await);
     }
     let tenancy = crate::tenancy().await?;
@@ -299,7 +299,7 @@ pub struct PreventAccessFromCentralDomains;
 
 impl Middleware for PreventAccessFromCentralDomains {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        if crate::context::current().is_none() {
+        if crate::tenant::context::current().is_none() {
             return Err(TenancyError::TenantRequired.into());
         }
         Ok(next.run(request).await)
@@ -316,7 +316,7 @@ pub struct CentralDomainsOnly;
 
 impl Middleware for CentralDomainsOnly {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        if let Some(tenant) = crate::context::current() {
+        if let Some(tenant) = crate::tenant::context::current() {
             return Err(TenancyError::CentralOnly(tenant.id.clone()).into());
         }
         let tenancy = crate::tenancy().await?;
@@ -336,7 +336,8 @@ impl Middleware for PreventAccessFromUnwantedDomains {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let tenancy = crate::tenancy().await?;
         let host = request.host();
-        if crate::context::current().is_none() && !tenancy.config().is_central_domain(&host) {
+        if crate::tenant::context::current().is_none() && !tenancy.config().is_central_domain(&host)
+        {
             return Err(TenancyError::CouldNotIdentify {
                 by: "domain",
                 value: host,
@@ -362,7 +363,7 @@ pub struct ScopeSessions;
 impl Middleware for ScopeSessions {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         if let Ok(session) = request.session() {
-            let owner = crate::context::current_id();
+            let owner = crate::tenant::context::current_id();
             let recorded: Option<String> = session.get(SESSION_KEY);
             match (&recorded, &owner) {
                 (None, None) => {}
