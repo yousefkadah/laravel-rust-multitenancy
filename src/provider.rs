@@ -11,6 +11,7 @@ use laravel_db::db::migrations::Migrations;
 use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
 use crate::cache::{STORE, TenantCacheSettings, TenantStore};
 use crate::config::TenancyConfig;
+use crate::database::{DatabaseDriver, DatabaseManager, DatabaseManagerRegistry};
 use crate::identification::{IdentifyTenant, ScopeSessions};
 use crate::tenancy::{Parts, SeederFn, Tenancy};
 use crate::tenant::{DatabaseTenantRepository, IdGenerator, TenantRepository, UuidV7Generator};
@@ -42,6 +43,7 @@ pub struct TenancyServiceProvider {
     bootstrappers: Vec<Arc<dyn Bootstrapper>>,
     repository: RepositoryFactory,
     ids: Arc<dyn IdGenerator>,
+    database_managers: Vec<(DatabaseDriver, Arc<dyn DatabaseManager>)>,
 }
 
 impl Default for TenancyServiceProvider {
@@ -52,6 +54,7 @@ impl Default for TenancyServiceProvider {
             bootstrappers: Vec::new(),
             repository: Arc::new(|central| Arc::new(DatabaseTenantRepository::new(central))),
             ids: Arc::new(UuidV7Generator),
+            database_managers: Vec::new(),
         }
     }
 }
@@ -117,6 +120,18 @@ impl TenancyServiceProvider {
     #[must_use]
     pub fn id_generator(mut self, generator: impl IdGenerator) -> Self {
         self.ids = Arc::new(generator);
+        self
+    }
+
+    /// Create and drop tenant databases on `driver` with `manager` instead of the built-in
+    /// one.
+    #[must_use]
+    pub fn database_manager(
+        mut self,
+        driver: DatabaseDriver,
+        manager: impl DatabaseManager,
+    ) -> Self {
+        self.database_managers.push((driver, Arc::new(manager)));
         self
     }
 
@@ -199,7 +214,13 @@ impl ServiceProvider for TenancyServiceProvider {
                 let config = app.config();
                 let tenancy = config.section::<TenancyConfig>().clone();
                 let central = central_name(&tenancy, config);
+                let mut databases =
+                    DatabaseManagerRegistry::with_defaults(tenancy.postgres_mode()?);
+                for (driver, manager) in &provider.database_managers {
+                    databases.insert(*driver, Arc::clone(manager));
+                }
                 Ok(Tenancy::new(Parts {
+                    databases,
                     repository: (provider.repository)(&central),
                     ids: Arc::clone(&provider.ids),
                     config: tenancy,

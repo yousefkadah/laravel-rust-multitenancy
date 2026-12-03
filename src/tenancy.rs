@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::bootstrappers::{Bootstrapper, BootstrapperKind};
 use crate::config::TenancyConfig;
-use crate::database::{TenantConnections, TenantDatabase};
+use crate::database::{DatabaseManagerRegistry, TenantConnections, TenantDatabase};
 use crate::error::TenancyError;
 use crate::events::{
     CreatingDatabase, DatabaseCreated, DatabaseDeleted, DatabaseMigrated, DatabaseSeeded,
@@ -59,6 +59,7 @@ struct Inner {
     central: String,
     repository: Arc<dyn TenantRepository>,
     ids: Arc<dyn IdGenerator>,
+    databases: DatabaseManagerRegistry,
     connections: TenantConnections,
     lookups: TtlCache<Option<Tenant>>,
     migrations: Migrations,
@@ -155,6 +156,7 @@ pub(crate) struct Parts {
     pub central: String,
     pub repository: Arc<dyn TenantRepository>,
     pub ids: Arc<dyn IdGenerator>,
+    pub databases: DatabaseManagerRegistry,
     pub migrations: Migrations,
     pub seeder: Option<SeederFn>,
     pub bootstrappers: Vec<Arc<dyn Bootstrapper>>,
@@ -170,6 +172,7 @@ impl Tenancy {
                 central: parts.central,
                 repository: parts.repository,
                 ids: parts.ids,
+                databases: parts.databases,
                 connections: TenantConnections::default(),
                 lookups,
                 migrations: parts.migrations,
@@ -195,6 +198,12 @@ impl Tenancy {
     #[must_use]
     pub fn central_connection(&self) -> &str {
         &self.inner.central
+    }
+
+    /// The database managers, by driver.
+    #[must_use]
+    pub fn database_managers(&self) -> &DatabaseManagerRegistry {
+        &self.inner.databases
     }
 
     /// The tenant connections currently registered.
@@ -537,7 +546,12 @@ impl Tenancy {
     ///
     /// Fails when the template connection doesn't exist, or a name isn't safe.
     pub fn database(&self, tenant: &Tenant) -> laravel::Result<TenantDatabase> {
-        TenantDatabase::plan(tenant, &self.inner.config, &self.inner.central)
+        TenantDatabase::plan(
+            tenant,
+            &self.inner.config,
+            &self.inner.central,
+            &self.inner.databases,
+        )
     }
 
     /// Run the create pipeline for a stored tenant: create its database, migrate it and seed it,
