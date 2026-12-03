@@ -22,11 +22,16 @@ pub fn configure_in(dir: &Path) -> ApplicationBuilder {
 /// A test application with routes of its own.
 pub fn configure_with(dir: &Path, routes: fn(&mut Router)) -> ApplicationBuilder {
     let central = format!("sqlite://{}/central.sqlite?mode=rwc", dir.display());
+    configure_on(dir, &central, routes)
+}
+
+/// A test application whose central database is `central`, a database URL.
+pub fn configure_on(dir: &Path, central: &str, routes: fn(&mut Router)) -> ApplicationBuilder {
     let tenants = dir.display().to_string();
     Application::configure()
         .for_testing(dir)
         .with_envs([
-            ("DATABASE_URL", central.as_str()),
+            ("DATABASE_URL", central),
             ("TENANCY_SQLITE_DIRECTORY", tenants.as_str()),
             ("TENANCY_CENTRAL_DOMAINS", "localhost,127.0.0.1"),
         ])
